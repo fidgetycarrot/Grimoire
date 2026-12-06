@@ -67,6 +67,8 @@ export interface Glance {
   seeds: { waiting: number; planted: number; paid: number; echo: number };
   moments: { possible: number; big: number; happened: number };
   people: { total: number; met: number };
+  /** Happenings set up and waiting, and how many grew into storylines. Only once a check-up has written some. */
+  happenings?: { ready: number; grown: number };
   /** Replies until the next planned development at the latest, if any is planned. */
   nextInReplies: number | null;
   dueNow: number;
@@ -90,6 +92,7 @@ export function glance(notebook: Notebook, moment: Moment): Glance {
     seeds: { waiting: notebook.seeds.filter(s => s.status === 'waiting').length, planted: notebook.seeds.filter(s => s.status === 'planted').length, paid: notebook.seeds.filter(s => s.status === 'paid').length, echo: notebook.seeds.filter(s => s.status === 'echo').length },
     moments: { possible: notebook.beats.filter(b => b.status === 'possible').length, big: notebook.beats.filter(b => b.status === 'possible' && b.intensity === 'high').length, happened: notebook.beats.filter(b => b.status === 'happened').length },
     people: { total: notebook.people.filter(p => p.status === 'active').length, met: notebook.people.filter(p => p.status === 'active' && p.met).length },
+    ...(notebook.happenings?.length ? { happenings: { ready: notebook.happenings.filter(h => h.status === 'ready').length, grown: notebook.happenings.filter(h => h.status === 'grown').length } } : {}),
     nextInReplies: next, dueNow: dueThreads(notebook, moment).length, part: partProgress(notebook, moment),
   };
 }

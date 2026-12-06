@@ -15,6 +15,7 @@ export async function handle(controller: NotebookController, action: string, inp
     case 'shape': return controller.setShape(string(data.chatId, 'Chat'), data.shape, data.lockShape);
     case 'size': return controller.setSize(string(data.chatId, 'Chat'), data.size);
     case 'goon': return controller.setGoon(string(data.chatId, 'Chat'), data.goon === true);
+    case 'happenings': return controller.setHappenings(string(data.chatId, 'Chat'), data.on !== false);
     case 'planner': return controller.setPlanner(string(data.chatId, 'Chat'), data.planner);
     case 'likes': return controller.setLikes(string(data.chatId, 'Chat'), data.likes);
     case 'enable': return controller.setEnabled(string(data.chatId, 'Chat'), data.enabled === true);

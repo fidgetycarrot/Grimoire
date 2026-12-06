@@ -212,7 +212,8 @@ describe('check-ups', () => {
     const checkups = m.calls.filter(x => x.task === 'grimoire-checkup-v1');
     expect(checkups).toHaveLength(1);
     expect(checkups[0].input.reason).toBe('3 replies since the last update');
-    expect(checkups[0].input.preferences).toEqual({ tone: 'balanced', twist: false, shape: 'auto', lockShape: false, size: 'auto' });
+    // Without the quick check, happenings never come in, so check-ups don't write them.
+    expect(checkups[0].input.preferences).toEqual({ tone: 'balanced', twist: false, shape: 'auto', lockShape: false, size: 'auto', happenings: false });
     expect(checkups[0].messages[0].content).toContain('open the next arc');
     expect(checkups[0].input.clockOwner).toEqual({ day: 'tracker', hour: 'tracker' });
     expect(checkups[0].input.trackerText).toContain('Location: The ferry');
@@ -1824,11 +1825,18 @@ describe('the preset plans the story', () => {
     await c.setPlanner('chat-1', 'preset');
     expect((await c.view('chat-1'))!.preferences.planner).toBe('preset');
     const light = await c.noteFor('chat-1');
-    expect(light).toContain('They do not plan anything');
+    expect(light).toContain('They do not plan the main story');
     expect(light).not.toContain('What the story is about');
     h.add('user', 'I wave.'); h.add('assistant', `Mira waves back.${tracker('Day 1, 18:10', 'The ferry')}`);
     await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
-    expect(Object.keys(h.decisionCalls.at(-1).questions).filter(k => /^(due_|moment_|reach_|rushing|rhythm)/.test(k))).toEqual([]);
+    // No plot questions. The scene's rhythm is asked only because happenings need to know when a scene is quiet.
+    expect(Object.keys(h.decisionCalls.at(-1).questions).filter(k => /^(due_|moment_|reach_|rushing)/.test(k))).toEqual([]);
+    expect(Object.keys(h.decisionCalls.at(-1).questions)).toContain('rhythm');
+    await c.setHappenings('chat-1', false);
+    h.add('user', 'I sit.'); h.add('assistant', `Mira sits too.${tracker('Day 1, 18:20', 'The ferry')}`);
+    await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+    expect(Object.keys(h.decisionCalls.at(-1).questions)).not.toContain('rhythm');
+    await c.setHappenings('chat-1', true);
     await c.checkup('chat-1', 'You asked'); await c.waitForJobs();
     expect(m.calls.filter(x => x.task === 'grimoire-checkup-v1').at(-1)!.messages[0].content).toContain('This chat\'s preset plans the story itself');
     await expect(c.addMystery('chat-1')).rejects.toThrow('your preset plans the story');

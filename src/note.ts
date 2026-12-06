@@ -1,5 +1,6 @@
 import { describeClock, describeDuration, readDay, readTime, type StoryClock } from './clock';
 import { mysteryNote } from './mystery';
+import { happeningLines } from './roadside';
 import { spaces } from './history';
 import { dueThreads, inOpening, overdue, type Moment, type Notebook, type Pace, type Person, type Seed, type Step, type StorySize, type Thread } from './notebook';
 import type { FieldType } from './tracker';
@@ -159,12 +160,18 @@ function lightNote(input: NoteInput): string {
   const guided = !!input.guided, m: Moment = typeof input.now === 'number' ? { hours: input.now } : input.now;
   // Parts in order of importance; if the note runs long, whole parts go from the end of this list, never half of one.
   const parts: string[][] = [];
-  const head = ['Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan anything: the story goes where it is going.'];
+  const head = ['Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story: it goes where it is going.'];
   if (guided) head.push(GUIDED);
   const wishes = (input.notes ?? []).map(n => n.trim()).filter(Boolean).slice(0, 8);
   if (wishes.length) head.push(`The player's standing wishes for this story: ${wishes.map(end).join(' ')}`.slice(0, 900));
   // The codeword: the player asked for the story to move. Without a deep look, the preset's own plans are what's ready.
   if (input.push && !guided) head.push(...pushLines(input.push), ...(input.push.look ? [] : ['My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere.']));
+  // Small things going on around the player, and storylines grown from ones they followed: Grimoire's own, even here.
+  const around = guided || input.intimate ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !input.push, mystery: notebook.mystery?.status === 'open' });
+  const grown = new Set((notebook.happenings ?? []).filter(h => h.status === 'grown' && h.thread).map(h => h.thread!));
+  const side = guided || input.intimate || input.push ? [] : dueThreads(notebook, m).filter(d => grown.has(d.thread.id)).slice(0, 1);
+  for (const { thread, step } of side) around.push(`A side storyline the player chose to follow: ${thread.title}: ${fit(step.sign || step.text, 320)}${step.cost ? ` It comes with a catch: ${end(fit(step.cost, 200))}` : ''} I bring it in when the scene gives it a natural way in, as something they can act on, and stop there. Why it matters: ${fit(thread.hint || thread.title, 200)}`);
+  head.push(...around);
   parts.push(head);
   if (present.length) {
     const people = ['People here and what drives them (give each one their own voice; nobody should sound like anyone else; a sample line shows how someone sounds, never repeat it word for word):'];
@@ -347,6 +354,9 @@ export function buildNote(input: NoteInput): string {
       must(`- ${thread.title}: ${fit(step.sign || step.text, 320)} (${when}).${step.cost ? ` It comes with a catch: ${end(fit(step.cost, 200))}` : ''} Why it matters: ${fit(about(thread), 200)}${tie ? ` ${callback(tie)}` : ''}`);
     }
   }
+  // Something small going on nearby, or the trail of one the player is following. Never what is behind it.
+  const around = quiet || (input.goon && input.scene) ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !asked, mystery: notebook.mystery?.status === 'open' });
+  for (const line of around) must(line);
   // Other open threads involving people in the scene, so they act with purpose.
   const shown = new Set(developments.map(d => d.thread.id));
   const nearby = quiet || asked ? [] : notebook.threads.filter(t => t.status === 'open' && !shown.has(t.id) && !held.has(t.id) && t.people.some(p => present.some(person => person.id === p))).slice(0, 3 - developments.length);
@@ -370,7 +380,7 @@ export function buildNote(input: NoteInput): string {
   if (seeds.plant) lines.push(`A small detail I mention in passing, without drawing attention to it: ${end(seeds.plant.detail)}`);
   // Plot and character take turns, to keep the note lean: a reply that has a development or a clue to bring in gets
   // short sheets and no character upkeep; a reply without one gets full sheets and the fixes for anyone who has drifted.
-  const heavy = !!asked || developments.length > 0 || mystery.vital.some(l => l.startsWith('A clue is within reach') || l.startsWith('The mystery has been quiet'));
+  const heavy = !!asked || developments.length > 0 || around.length > 0 || mystery.vital.some(l => l.startsWith('A clue is within reach') || l.startsWith('The mystery has been quiet'));
   if (!heavy && !guided && present.length) {
     const reply = m.reply;
     for (const person of present.slice(0, 4)) if (person.drift && (reply === undefined || person.driftAt === undefined || reply - person.driftAt <= DRIFT_SHOW)) must(`${person.name} has been slipping. Bring them back: ${end(person.drift)}`);

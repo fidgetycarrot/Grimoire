@@ -131,6 +131,7 @@ export function setup(ctx: SpindleFrontendContext) {
     const result = await rpc.request<T>(action, input); await refresh(true); return result;
   }
 
+  const AROUND_HINT = 'Now and then, in a quiet moment, something small happens nearby: dogs tearing past, a shout down the street, a stranger who needs a hand. Walk past and it fades, or comes back later. Follow it and it leads somewhere, sometimes into a whole new storyline.';
   const GOON_HINT = 'The intimate scenes are the main story, and the plot is there to lead to the next one. Grimoire plans storylines around who wants whom, builds the heat between scenes, and counts those scenes as the story moving rather than a pause in it.';
   const PLANNER_CHOICES: Array<[string, string]> = [['grimoire', 'Grimoire'], ['preset', 'My preset (Grimoire keeps people and memory)']];
 const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally'], ['wide', 'A big world: new places and people often'], ['close', 'Keep it close: a few places and people']];
@@ -402,6 +403,9 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     const goon = el('input'); goon.type = 'checkbox'; goon.checked = !!view.preferences.goon; goon.style.width = 'auto';
     goon.addEventListener('change', async () => { await act('goon', { chatId: view.chatId, goon: goon.checked }); notify(goon.checked ? 'Goon Mode on. Check-ups plan by it from now on.' : 'Goon Mode off.'); });
     const goonRow = el('label', 'gm-row gm-small'); goonRow.append(goon, document.createTextNode('Goon Mode'));
+    const around = el('input'); around.type = 'checkbox'; around.checked = view.preferences.happenings !== false; around.style.width = 'auto';
+    around.addEventListener('change', async () => { await act('happenings', { chatId: view.chatId, on: around.checked }); notify(around.checked ? 'Happenings on. The next check-up sets some up.' : 'Happenings off. Anything already under way runs its course.'); });
+    const aroundRow = el('label', 'gm-row gm-small'); aroundRow.append(around, document.createTextNode('Happenings around you'));
     const amount = el('input'); amount.type = 'number'; amount.min = '1'; amount.max = '999'; amount.value = '1';
     const unit = select([['hours', 'hours'], ['days', 'days'], ['weeks', 'weeks']], 'days');
     const busy = view.job?.status === 'running';
@@ -417,10 +421,10 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
       el('div', 'gm-sub'), skipRow, skip, el('div', 'gm-sub'),
       labeled('Keep one story shape for this chat', kept, 'If this part of the story already has the other shape, the change starts with the next part.'), keep, el('div', 'gm-sub'),
       labeled('Who plans the story', planner, 'Grimoire: it plans where the story goes and steers the narrator there. Your preset: for presets that plan the story themselves (their own arc, foreshadowing, off-screen events). Grimoire then leaves the plot alone and keeps the people true and the long memory: voices, who’s here, what came out, what you’ve told people.'),
-      labeled('How big the world gets', size, 'Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has.'), el('div', 'gm-sub'), goonRow, el('p', 'gm-hint', GOON_HINT), el('div', 'gm-sub'), remove);
+      labeled('How big the world gets', size, 'Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has.'), el('div', 'gm-sub'), aroundRow, el('p', 'gm-hint', AROUND_HINT), el('div', 'gm-sub'), goonRow, el('p', 'gm-hint', GOON_HINT), el('div', 'gm-sub'), remove);
     return d.root;
   }
-  const QUICK_WORDS: Array<[RegExp, string]> = [[/^due_/, 'Planned development shown'], [/^reach_/, 'It could reach you here'], [/^moment_/, 'Possible moment happened'], [/^detail_mentioned$/, 'Breadcrumb mentioned'], [/^echo_heard$/, 'Echo heard'], [/^callback_/, 'Breadcrumb paid off'], [/^fits_/, 'Storyline still fits'], [/^truth_/, 'Secret came out'], [/^clue_/, 'Clue found'], [/^theory$/, 'You named an answer'], [/^story_shift$/, 'Change of direction'], [/^rushing$/, 'Rushing'], [/^intimate$/, 'Intimate scene'], [/^new_turn$/, 'Something new'], [/^new_problem$/, 'New problem'], [/^easy_fix$/, 'Solved too easily'], [/^voice_/, 'Back to themselves'], [/^self_/, 'Still themselves'], [/^push_/, '$grimoire move came in']];
+  const QUICK_WORDS: Array<[RegExp, string]> = [[/^due_/, 'Planned development shown'], [/^reach_/, 'It could reach you here'], [/^moment_/, 'Possible moment happened'], [/^detail_mentioned$/, 'Breadcrumb mentioned'], [/^echo_heard$/, 'Echo heard'], [/^callback_/, 'Breadcrumb paid off'], [/^fits_/, 'Storyline still fits'], [/^truth_/, 'Secret came out'], [/^clue_/, 'Clue found'], [/^theory$/, 'You named an answer'], [/^story_shift$/, 'Change of direction'], [/^rushing$/, 'Rushing'], [/^intimate$/, 'Intimate scene'], [/^new_turn$/, 'Something new'], [/^new_problem$/, 'New problem'], [/^easy_fix$/, 'Solved too easily'], [/^voice_/, 'Back to themselves'], [/^self_/, 'Still themselves'], [/^push_/, '$grimoire move came in'], [/^roadside_fits$/, 'Something could happen here'], [/^roadside_shown$/, 'Something came up'], [/^roadside_found$/, 'Found the next thing'], [/^roadside_still$/, 'Still following it']];
   const RHYTHM_WORDS: Record<string, string> = { calm: 'calm', rising: 'building', peak: 'big moment', aftermath: 'aftermath', stalled: 'stalled' };
   const STAGE_WORDS: Record<string, string> = { setup: 'setup', rising: 'rising action', climax: 'climax', resolution: 'resolution', ki: 'introduction', sho: 'development', ten: 'the turn', ketsu: 'bringing it together' };
   const part = (title: string, about?: string) => { const s = el('section', 'gm-stack gm-part'); s.append(heading('h4', title, about)); return s; };
@@ -435,6 +439,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
       ['Next development', g.dueNow ? `${plural(g.dueNow, 'development')} ready now` : g.nextInReplies === null ? 'Nothing planned yet' : `within about ${plural(g.nextInReplies, 'reply', 'replies')}, sooner if story time moves`],
       ['Breadcrumbs', `${g.seeds.planted} planted, ${g.seeds.waiting} waiting, ${g.seeds.paid} paid off${g.seeds.echo ? `, ${g.seeds.echo} still out in the world` : ''}`],
       ['People', `${g.people.total}, ${g.people.met} met so far`],
+      ...(g.happenings ? [['Happenings', `${g.happenings.ready} ready${g.happenings.grown ? `, ${g.happenings.grown} grew into ${g.happenings.grown === 1 ? 'a storyline' : 'storylines'}` : ''}`] as [string, string]] : []),
       ...(g.part ? [['This part of the story', `about ${g.part.elapsed} of roughly ${g.part.length} replies in`] as [string, string]] : []),
     ];
     const list = el('ul', 'gm-fields');
@@ -448,6 +453,8 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     const rows: string[] = [];
     if (view.staged) rows.push(`Ready-made moves: ${view.staged.used} of ${view.staged.offered} came in as planned.`);
     if (view.follow) rows.push(`Planned steps whose moment had come: ${view.follow.used} of the last ${view.follow.offered} happened.${view.follow.used * 4 < view.follow.offered ? ' That is low.' : ''}`);
+    const h = view.happenings;
+    if (h) rows.push(`Happenings: ${h.shown} came up in recent replies. You looked at ${h.looked} and followed ${h.followed}.${h.grown ? ` ${h.grown} grew into ${h.grown === 1 ? 'a storyline' : 'storylines'}.` : ''}`);
     if (!rows.length) rows.push(snapshot?.settings.quick.enabled ? 'Not enough replies yet. This fills in as you play.' : 'Turn on the reply checker to count this.');
     for (const row of rows) s.append(el('p', 'gm-small', row));
     return s;
@@ -465,6 +472,8 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
       const parts: string[] = [];
       const scene = r.answers.rhythm;
       if (scene && typeof scene === 'object') parts.push(`Scene: ${RHYTHM_WORDS[scene.choice] ?? scene.choice} (${pct(scene.confidence)})`);
+      const took = r.answers.roadside_engage;
+      if (took && typeof took === 'object') parts.push(`What you did about it: ${({ ignored: 'walked past', looked: 'looked', followed: 'followed it' } as Record<string, string>)[took.choice] ?? took.choice} (${pct(took.confidence)})`);
       for (const [key, value] of Object.entries(r.answers)) {
         if (typeof value !== 'number') continue;
         const label = QUICK_WORDS.find(([re]) => re.test(key))?.[1] ?? key;
@@ -524,7 +533,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
   /** How Grimoire is doing, in shapes, counts, and numbers only. */
   function renderBehind(view: ChatView) {
     const d = details('Behind the scenes', 'How Grimoire is doing · no spoilers');
-    if (view.preferences.planner !== 'preset') d.body.append(landPart(view));
+    if (view.preferences.planner !== 'preset' || view.happenings) d.body.append(landPart(view));
     d.body.append(glancePart(view));
     if (snapshot?.settings.quick.enabled || view.quickLog?.length) d.body.append(quickPart(view));
     d.body.append(trackerPart(view));
@@ -634,6 +643,20 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
         const li = el('li', 'gm-small', `${name(c.by)} told ${c.told.map(name).join(', ') || 'someone'}: ${c.said}`);
         if (c.status !== 'holding') { const chip = el('span', 'gm-chip', c.status === 'strained' ? 'doubted' : 'came apart'); if (c.status === 'exposed') chip.dataset.tone = 'done'; li.append(chip); }
         if (c.hides) li.append(el('div', 'gm-meta', `Covers: ${c.hides}`));
+        list.append(li);
+      }
+      s.append(list);
+    }
+    if (notebook.happenings?.length) {
+      const s = section('Happenings'), list = el('ul');
+      const STATE: Record<string, string> = { ready: '', out: 'came up', following: 'you followed it', grown: 'became a storyline', done: 'done', dropped: 'dropped' };
+      for (const h of notebook.happenings) {
+        const li = el('li', 'gm-small', h.returning && h.again ? h.again : h.notice);
+        const chips = [STATE[h.status], h.size === 'teeth' ? 'has teeth' : '', h.loud ? 'loud' : ''].filter(Boolean);
+        for (const text of chips) { const c = el('span', 'gm-chip', text); if (h.status === 'grown' || h.status === 'done') c.dataset.tone = 'done'; li.append(c); }
+        if (h.trail.length) li.append(el('div', 'gm-meta', `If you follow it: ${h.trail.join(' → ')}`));
+        if (h.behind) li.append(el('div', 'gm-meta', `Behind it: ${h.behind}`));
+        if (h.again) li.append(el('div', 'gm-meta', `If you let it go: ${h.again}`));
         list.append(li);
       }
       s.append(list);

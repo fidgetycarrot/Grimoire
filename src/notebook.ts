@@ -1,6 +1,7 @@
 import { absoluteHours, type StoryClock } from './clock';
 import type { Alone } from './alone';
 import { carryMysteryTimes, lockMystery, settleMystery, stampMystery, validateMystery, withoutMysteryTimes, type Mystery } from './mystery';
+import { carryHappeningTimes, growHappenings, mergeHappenings, validateHappenings, withoutHappeningTimes, type Happening } from './roadside';
 
 /**
  * The notebook: the story behind the chat. Written by a model, checked here.
@@ -88,11 +89,12 @@ export interface Notebook {
   /** What this player seems to enjoy, read from how they play: what they chase, linger on, and skip. */ taste: string[];
   /** Where the story stands, in a few plain sentences for the player. No secrets, no plans. */ recap: string;
   /** A mystery the player can solve. Its answer is locked once written, and kept from the narrator while it is open. */ mystery?: Mystery;
+  /** Small things that can happen near the player in a quiet moment, to ignore or follow. Older notebooks have none. */ happenings?: Happening[];
 }
 export type ShapeChoice = Shape | 'auto';
 /** How big the story's world gets: close keeps it to a few places and people; wide keeps adding both; auto lets the card decide. */
 export type StorySize = 'auto' | 'close' | 'wide';
-export interface Preferences { tone: 'light' | 'balanced' | 'dark'; twist: boolean; /** The shape the story starts with; auto lets the model choose. */ shape: ShapeChoice; /** Keep that shape for every part of the story. */ lockShape: boolean; size: StorySize; /** What the player says they enjoy, in their own words. Comes before anything Grimoire works out. */ likes?: string; /** Write the story as a mystery the player can solve. */ mystery?: boolean; /** Who plans the story: Grimoire, or the chat's preset (Grimoire then keeps only people and memory). */ planner?: 'grimoire' | 'preset'; /** Goon Mode: the intimate scenes are the main story, and the plot leads to the next one. */ goon?: boolean }
+export interface Preferences { tone: 'light' | 'balanced' | 'dark'; twist: boolean; /** The shape the story starts with; auto lets the model choose. */ shape: ShapeChoice; /** Keep that shape for every part of the story. */ lockShape: boolean; size: StorySize; /** What the player says they enjoy, in their own words. Comes before anything Grimoire works out. */ likes?: string; /** Write the story as a mystery the player can solve. */ mystery?: boolean; /** Who plans the story: Grimoire, or the chat's preset (Grimoire then keeps only people and memory). */ planner?: 'grimoire' | 'preset'; /** Goon Mode: the intimate scenes are the main story, and the plot leads to the next one. */ goon?: boolean; /** Happenings around the player: on unless turned off. */ happenings?: boolean }
 export const LIMITS = Object.freeze({ sheets: 6, sheet: 2000, own: 3000, people: 24, threads: 12, steps: 6, beats: 16, seeds: 12, events: 40, truths: 12, covers: 10, buildings: 8, floors: 6, rooms: 14, text: 600, short: 160 });
 
 const ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
@@ -262,6 +264,7 @@ export function validateNotebook(value: unknown): Notebook {
     taste: input.taste === undefined ? [] : [...new Set(list(input.taste, 'taste', 6).filter((x): x is string => typeof x === 'string').map(x => x.replace(/\s+/g, ' ').trim().slice(0, LIMITS.short)).filter(Boolean))],
     recap: input.recap === undefined ? '' : text(input.recap, 'recap', LIMITS.text),
     ...(input.mystery ? { mystery: validateMystery(input.mystery, personIds, threadIds) } : {}),
+    ...(input.happenings !== undefined ? { happenings: validateHappenings(input.happenings, personIds, threadIds) } : {}),
   };
 }
 
@@ -305,8 +308,10 @@ export function mergeRevision(previous: Notebook, revised: Notebook, now: number
   const lost = previous.story.cameOut.filter(r => !fresh.story.cameOut.some(x => sameText(x.text, r.text)));
   const story = { ...fresh.story, cameOut: carryRevealed(previous, [...fresh.story.cameOut, ...lost.map(({ text }) => ({ text }))]) };
   // The mystery's answer is locked: an update can find clues and judge guesses, never change what is true.
-  const { mystery: _given, ...rest } = fresh, mystery = lockMystery(previous.mystery, revised.mystery, options.newMystery === true);
-  return settleMystery(stamp({ ...rest, ...(mystery ? { mystery } : {}), story, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
+  const { mystery: _given, happenings: _h, ...rest } = fresh, mystery = lockMystery(previous.mystery, revised.mystery, options.newMystery === true);
+  // Happenings: code owns what has happened with them; a check-up writes new ones and grows a followed one.
+  const happenings = mergeHappenings(previous.happenings, fresh.happenings, fresh.threads);
+  return growHappenings(previous, settleMystery(stamp({ ...rest, ...(mystery ? { mystery } : {}), ...(happenings ? { happenings } : {}), story, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
     const old = previous.threads.find(t => t.id === thread.id);
     return { ...thread, ...carryAlone(old, thread), ...(old?.startAt !== undefined ? { startAt: old.startAt } : {}), ...(old?.startReply !== undefined ? { startReply: old.startReply } : {}), steps: thread.steps.map(step => {
       const before = old?.steps.find(s => s.id === step.id);
@@ -315,7 +320,7 @@ export function mergeRevision(previous: Notebook, revised: Notebook, now: number
       if (step.status === 'waiting') return before?.now && before.status === 'waiting' && step.afterHours === 0 ? { ...step, now: true as const } : step;
       return { ...step, ...(before?.at !== undefined ? { at: before.at } : {}), ...(before?.atReply !== undefined ? { atReply: before.atReply } : {}) };
     }) };
-  }) }, now));
+  }) }, now)));
 }
 const ALONE_STEP_ID = 'left-alone';
 function aloneOf(a: Record<string, unknown>, path: string): Alone {
@@ -338,8 +343,8 @@ function carryAlone(old: Thread | undefined, thread: Thread): Partial<Thread> {
 }
 /** For edits made by the player: anything may change, but recorded times stay with their ids. */
 export function keepTimes(previous: Notebook, edited: Notebook, now: number | Moment): Notebook {
-  const { mystery: _m, ...fresh } = withoutTimes(edited), mystery = carryMysteryTimes(previous.mystery, edited.mystery);
-  return stamp({ ...fresh, ...(mystery ? { mystery } : {}), story: { ...fresh.story, cameOut: carryRevealed(previous, fresh.story.cameOut) }, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
+  const { mystery: _m, happenings: _h, ...fresh } = withoutTimes(edited), mystery = carryMysteryTimes(previous.mystery, edited.mystery), happenings = carryHappeningTimes(previous.happenings, edited.happenings);
+  return stamp({ ...fresh, ...(mystery ? { mystery } : {}), ...(happenings ? { happenings } : {}), story: { ...fresh.story, cameOut: carryRevealed(previous, fresh.story.cameOut) }, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
     const old = previous.threads.find(t => t.id === thread.id);
     return { ...thread, ...(old?.alone?.landed && thread.alone ? { alone: { ...thread.alone, landed: old.alone.landed, ...(old.alone.landedAt !== undefined ? { landedAt: old.alone.landedAt } : {}) } } : {}), ...(old?.startAt !== undefined ? { startAt: old.startAt } : {}), ...(old?.startReply !== undefined ? { startReply: old.startReply } : {}), steps: thread.steps.map(step => {
       const before = old?.steps.find(s => s.id === step.id);
@@ -351,7 +356,7 @@ export function keepTimes(previous: Notebook, edited: Notebook, now: number | Mo
 export function withoutTimes(notebook: Notebook): Notebook {
   // Quick-check flags go too: a check-up or an edit has the final say.
   const { startReply: _arcStart, opening: _opening, ...arc } = notebook.arc;
-  return { ...notebook, ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
+  return { ...notebook, ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), ...(notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
     threads: notebook.threads.map(({ startAt: _start, startReply: _reply, ...thread }) => ({ ...thread, steps: thread.steps.map(({ at: _at, atReply: _atReply, quick: _k, ...step }) => step) })) };
 }
 /** Fill in code-owned times: when a thread began, when a step happened. */

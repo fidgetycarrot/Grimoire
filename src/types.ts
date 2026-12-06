@@ -10,7 +10,7 @@ import type { Glance, SkipOffer } from './skip';
 import type { TomeView } from './tome';
 
 export const EXTENSION_ID = 'lumiverse_grimoire';
-export const VERSION = '0.41.3';
+export const VERSION = '0.42.0';
 export const MAX_VERSIONS = 16;
 
 /** One saved state of the notebook and the chat history it describes. */
@@ -51,6 +51,8 @@ export interface ChatState {
   pushed?: { player: string; look: boolean; at: number; move?: string; landed?: boolean; /** The reply went ahead without it, and it has finished since: a swipe uses it. */ ready?: boolean; /** It went ahead without it, and it never finished. */ failed?: boolean };
   /** What happened the last few times the player typed $grimoire, in plain words, newest last: to see why one didn't work. */
   codewords?: Array<{ at: number; what: string }>;
+  /** A happening with teeth the player went after, waiting for a check-up to grow it into a storyline. */
+  growing?: string;
   /** Person id → the reply when the quick check last called a check-up because they seemed to be slipping. */
   slipChecked?: Record<string, number>;
   /** How many check-ups this chat has had, to send every few to the main connection for a full review. */
@@ -143,7 +145,7 @@ export interface ChatView {
   canUndo: boolean;
   /** This part of the story has nothing left to happen: a new chapter is offered. */
   spent: boolean;
-  /** Of recent replies whose note led with a ready-made plan, how many carried it out. */ staged?: { offered: number; used: number } | null; /** Of recent replies where the note asked for a due step now, how many showed it. */ follow: { offered: number; used: number } | null; /** Of recent replies with someone who had been slipping, how many had them sound like themselves again. */ voices?: { asked: number; landed: number } | null; /** What came of the last few $grimoire tries. */ codewords?: Array<{ at: number; what: string }>;
+  /** Of recent replies whose note led with a ready-made plan, how many carried it out. */ staged?: { offered: number; used: number } | null; /** Happenings in recent replies: how many came up, were looked at, were followed, and grew into storylines. */ happenings?: { shown: number; looked: number; followed: number; grown: number } | null; /** Of recent replies where the note asked for a due step now, how many showed it. */ follow: { offered: number; used: number } | null; /** Of recent replies with someone who had been slipping, how many had them sound like themselves again. */ voices?: { asked: number; landed: number } | null; /** What came of the last few $grimoire tries. */ codewords?: Array<{ at: number; what: string }>;
   /** How long recent notebook jobs' requests took. */ traces?: JobTrace[];
   /** Where the story stands, for the player. */ recap: string;
   /** The mystery as the player may see it: the question and the clues they have found. Never the answer. */ mystery?: MysteryView | null;
