@@ -54,9 +54,8 @@ export function quickQuestions(notebook: Notebook, now: number | Moment, /** The
   if (light) return withHappenings(lightQuestions(notebook, now, scene, !!happenings?.on), notebook, now, happenings);
   return withHappenings(fullQuestions(notebook, now, scene), notebook, now, happenings);
 }
-function fullQuestions(notebook: Notebook, now: number | Moment, scene: string): QuickPlan {
-  const questions: Record<string, DecisionQuestion> = {}, marks: QuickPlan['marks'] = {};
-  dueThreads(notebook, now).forEach(({ thread, step }, i) => {
+function stepQuestions(steps: ReturnType<typeof dueThreads>, questions: QuickPlan['questions'], marks: QuickPlan['marks']) {
+  steps.forEach(({ thread, step }, i) => {
     const key = `due_${i + 1}`;
     questions[key] = { type: 'noul', instructions: `In the latest reply, does this happen, or is its sign clearly shown? Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
       criteria: { true: 'The latest reply shows it or its sign.', false: 'The latest reply does not show it, or only hints vaguely.' } };
@@ -70,6 +69,10 @@ function fullQuestions(notebook: Notebook, now: number | Moment, scene: string):
         criteria: { true: 'Yes, it could believably reach them now, in some form.', false: 'No, not in the scene as it stands; it would have to wait for the scene to change.' } };
     marks[`reach_${i + 1}`] = { kind: 'reach', thread: thread.id, step: step.id };
   });
+}
+function fullQuestions(notebook: Notebook, now: number | Moment, scene: string): QuickPlan {
+  const questions: Record<string, DecisionQuestion> = {}, marks: QuickPlan['marks'] = {};
+  stepQuestions(dueThreads(notebook, now), questions, marks);
   // Optional moments are no longer offered (the narrator took 3 of about 300), so they are no longer asked about.
   // Breadcrumbs: was the offered detail mentioned, and were ready ones brought back?
   const seeds = seedPlan(notebook, now);
@@ -177,14 +180,10 @@ function selfQuestions(notebook: Notebook, now: number | Moment, scene: string, 
     });
 }
 
-/**
- * With the preset planning the story there is nothing of Grimoire's to bring in or pace, so the quick check only asks
- * what keeps its record true: whether a secret came out, and whether something new happened that a check-up should
- * write down (a new person who matters, a big change).
- */
+/** Watch the record and chosen side stories, never the preset's main plot. */
 function lightQuestions(notebook: Notebook, now: number | Moment = 0, scene = '', happenings = false): QuickPlan {
   const questions: Record<string, DecisionQuestion> = {}, marks: QuickPlan['marks'] = {};
-  if (happenings) {
+  if (happenings || activeHappening(notebook) || notebook.happenings?.some(h => h.status === 'grown')) {
     // Happenings need to know when a scene is quiet, and never come into an intimate one.
     questions.rhythm = { type: 'choice', instructions: 'Which best describes the scene at the end of the latest reply?', criteria: RHYTHMS };
     questions.intimate = { type: 'noul', instructions: 'Is the latest reply an intimate or sexual scene that is still going on at the end of the reply?',
@@ -193,12 +192,7 @@ function lightQuestions(notebook: Notebook, now: number | Moment = 0, scene = ''
   // A storyline grown from a happening the player followed is Grimoire's to bring in, even here: its steps are asked
   // about like any other.
   const grown = new Set((notebook.happenings ?? []).filter(h => h.status === 'grown' && h.thread).map(h => h.thread!));
-  dueThreads(notebook, now).filter(d => grown.has(d.thread.id)).slice(0, 2).forEach(({ thread, step }, i) => {
-    const key = `due_${i + 1}`;
-    questions[key] = { type: 'noul', instructions: `In the latest reply, does this happen, or is its sign clearly shown? Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
-      criteria: { true: 'The latest reply shows it or its sign.', false: 'The latest reply does not show it, or only hints vaguely.' } };
-    marks[key] = { kind: 'step', thread: thread.id, step: step.id };
-  });
+  stepQuestions(dueThreads(notebook, now).filter(d => grown.has(d.thread.id)).slice(0, 2), questions, marks);
   notebook.story.hiddenTruth.slice(0, QUICK.maxTruths).forEach((truth, i) => {
     const key = `truth_${i + 1}`;
     questions[key] = { type: 'noul', instructions: `In the latest exchange, does the player learn this, or does it come out where they can see? A hint or a suspicion does not count. Hidden truth: ${truth}`,
@@ -213,9 +207,11 @@ function lightQuestions(notebook: Notebook, now: number | Moment = 0, scene = ''
 }
 
 /** What the decision model sees: the exchange, and just enough of the notebook to judge it. */
-export function quickState(notebook: Notebook, clock: StoryClock, playerMessage: string, latestReply: string) {
+export function quickState(notebook: Notebook, clock: StoryClock, playerMessage: string, latestReply: string, location?: string) {
   return {
     storyTime: describeClock(clock),
+    // The readable prose strips the tracker, which may be the only place named.
+    ...(location ? { location: location.slice(0, 200) } : {}),
     storyQuestion: notebook.story.question,
     people: notebook.people.filter(p => p.status === 'active').map(p => p.name),
     openThreads: notebook.threads.filter(t => t.status === 'open').map(t => t.title),

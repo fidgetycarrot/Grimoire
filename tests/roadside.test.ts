@@ -349,3 +349,142 @@ describe('the one in play', () => {
     expect(applyHappenings(withHappenings([dogs()]), {}, result({}), 12, seq(0)).changed).toBe(false);
   });
 });
+
+describe('the preset leads, from the first notebook', () => {
+  const record = () => ({
+    story: { question: 'Will the ferry run today?' },
+    people: [{ ...sampleNotebook().people[0], hint: 'She trusts the player with the till after they returned the coins.' }],
+    threads: [], events: [], clock: { day: 1, hour: 18 }, rhythm: 'calm',
+  });
+  async function start(enabled: boolean, list?: Happening[], changes: unknown[] = []) {
+    const h = host(input => result(Object.fromEntries(Object.keys(input.questions).map(k =>
+      [k, k === 'rhythm' ? choice('calm') : k === 'roadside_engage' ? choice('followed') : noul(k.startsWith('roadside_') || k.startsWith('self_') ? .9 : .1)]))));
+    h.add('assistant', `Mira waves.${tracker('Day 1, 18:00', 'The ferry')}`);
+    await h.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30, quick: { enabled } }, {});
+    const calls: Array<{ system: string; input: any }> = [];
+    const c = new NotebookController(h.api, undefined, () => {}, async messages => {
+      const input = JSON.parse(messages[1].content);
+      calls.push({ system: messages[0].content, input });
+      return JSON.stringify(input.task === 'grimoire-create-v1' ? { notebook: { ...record(), happenings: list }, tracker: recipe } : { changes: changes.shift() ?? {}, tracker: null });
+    });
+    c.random = () => 0;
+    await c.create('chat-1', { planner: 'preset' }); await c.waitForJobs();
+    const check = async () => { await c.checkup('chat-1', 'You asked'); await c.waitForJobs(); };
+    const play = async (said: string, text: string) => {
+      h.add('user', said); h.add('assistant', text + tracker('Day 1, 18:10', 'The ferry'));
+      await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+    };
+    return { c, h, calls, check, play };
+  }
+  test('a record with no main thread costs one request, keeps a choice and asks for local happenings', async () => {
+    const { c, calls, check } = await start(true, undefined, [{ happenings: [dogs(), loaf()] }, {}, { happenings: [dogs({ id: 'other', trail: [] })] }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].input.newHappeningsNeeded).toBe(3);
+    expect(calls[0].system).toContain('"notebook.happenings"');
+    const first = (await c.view('chat-1'))!;
+    expect(first.spent).toBe(false);
+    expect(first.notebook!.arc.opening).toBeUndefined();
+    expect(first.notebook!.threads).toEqual([]);
+    expect(await c.noteFor('chat-1')).toContain('returned the coins');
+    expect(first.traces![0].requests[0].happenings).toEqual({ requested: 3, returned: 0, ready: 0 });
+    await check(); await check(); await check();
+    expect(calls.map(x => x.input.newHappeningsNeeded)).toEqual([3, 3, 1, 1]);
+    for (const { system } of calls) {
+      expect(system).toContain("This chat's preset plans the story itself");
+      expect(system).not.toMatch(/open the next arc|Set arc.main|Pace mode chosen|Arc shape:|A twist is allowed|Spread what is left/);
+    }
+    const after = (await c.view('chat-1'))!;
+    expect(after.traces!.slice(1).map(t => t.requests[0].happenings)).toEqual([
+      { requested: 3, returned: 2, ready: 2 }, { requested: 1, returned: 0, ready: 2 }, { requested: 1, returned: 1, ready: 2 },
+    ]);
+    expect(after.glance?.happenings?.ready).toBe(2);
+    expect(JSON.stringify(after.traces)).not.toContain(dogs().behind);
+  });
+  test('no quick check means no request for happenings, and no plot retry', async () => {
+    const { c, calls, check } = await start(false);
+    await check();
+    expect(calls).toHaveLength(2);
+    for (const { system, input } of calls) {
+      expect(system).not.toContain('happenings');
+      expect(input.newHappeningsNeeded).toBeUndefined();
+    }
+    expect((await c.view('chat-1'))!.traces!.at(-1)!.requests[0].happenings?.requested).toBeNull();
+  });
+  test('an old chat with no happenings can fill at the next check-up, see one, then follow it', async () => {
+    const { c, h, calls, check, play } = await start(true, undefined, [{ happenings: [dogs(), loaf(), loaf({ id: 'bread' })] }]);
+    await check();
+    for (let i = 0; i < 9; i++) await play('I wait.', 'Mira checks the chain.');
+    expect(h.decisionCalls.at(-1).state.location).toBe('The ferry');
+    expect(h.decisionCalls.at(-1).questions.roadside_fits).toBeDefined();
+    const note = await c.noteFor('chat-1');
+    expect(note).toContain(dogs().notice);
+    expect(note).not.toContain(dogs().behind);
+    expect(note).not.toContain(dogs().trail[0]);
+    await play('I sit by the window.', dogs().notice);
+    expect(await c.noteFor('chat-1')).toContain(dogs().trail[0]);
+    await play('I follow the dogs.', dogs().trail[0]);
+    expect(calls).toHaveLength(3);
+    expect(calls[2].system).toContain('very next unseen find');
+    expect(calls[2].input.newHappeningsNeeded).toBe(1);
+    expect(await c.noteFor('chat-1')).toContain(dogs().trail[1]);
+    expect(await c.noteFor('chat-1')).not.toContain(dogs().trail[2]);
+    expect((await c.view('chat-1'))!.happenings).toMatchObject({ shown: 1, followed: 1 });
+  });
+  test('a full set needs no additions, and the model cannot start one on its own', async () => {
+    const { c, calls, check } = await start(true, [dogs({ status: 'following', found: 2, at: 8 }), loaf(), loaf({ id: 'another' })]);
+    await check();
+    expect(calls[1].input.newHappeningsNeeded).toBe(0);
+    expect(calls[1].system).not.toContain('new ready happenings');
+    const current = (await c.view('chat-1'))!.notebook!;
+    expect(activeHappening(current)).toBeUndefined();
+    expect(current.happenings![0].at).toBeUndefined();
+  });
+  test('a chosen side story waits for the people and moment it needs, and gives way to the main scene', () => {
+    const nb = withHappenings([dogs({ status: 'grown', thread: 'stolen-ring' })]);
+    const step = nb.threads[0].steps[0];
+    step.with = ['mira']; step.opening = 'When Mira is at the ferry.'; step.afterHours = 0;
+    const now = { hours: 300, reply: 24 };
+    const plan = quickQuestions(nb, now, 'Mira waves.', true, { on: true });
+    expect(plan.questions.reach_1.instructions).toContain(step.opening);
+    expect(plan.questions.due_2).toBeUndefined();
+    const base = { notebook: nb, now, clock: nb.clock, recent: 'Mira waves.', trackerPresent: 'Mira', pace: 'auto' as const, light: true };
+    const open = applyQuick(nb, plan, result({ reach_1: noul(.95) }), now).open;
+    expect(buildNote({ ...base, open })).toContain(step.sign);
+    for (const overrides of [{ open: [] }, { trackerPresent: 'Cole' }, { blocked: [step.id] }, { guided: true }, { intimate: true }, { notebook: { ...nb, rhythm: 'peak' as const } }]) {
+      expect(buildNote({ ...base, open, ...overrides })).not.toContain(step.sign);
+    }
+    const shown = applyQuick(nb, plan, result({ due_1: noul(.95) }), now);
+    expect(buildNote({ ...base, notebook: shown.notebook, open })).not.toContain(step.sign);
+  });
+});
+
+test('a saved happening reaches the final system message ahead of the prefill, with no trail or hidden cause', async () => {
+  const h = host(input => result(Object.fromEntries(Object.keys(input.questions).map(k =>
+    [k, k === 'rhythm' ? choice('calm') : noul(k === 'roadside_fits' || k.startsWith('self_') ? .95 : .1)]))));
+  h.add('assistant', 'Mira waits.' + tracker('Day 1, 18:00', 'The ferry'));
+  await h.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30, quick: { enabled: true } }, {});
+  const c = new NotebookController(h.api, undefined, () => {}, async () => JSON.stringify({ notebook: withHappenings([dogs()]), tracker: recipe }));
+  c.random = () => 0;
+  await c.create('chat-1', { planner: 'preset' }); await c.waitForJobs();
+  for (let i = 0; i < 9; i++) {
+    h.add('user', 'I wait.');
+    h.add('assistant', 'Mira checks the chain. '.repeat(18) + tracker('Day 1, 18:10', 'The ferry'));
+    await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+  }
+  const q = h.decisionCalls.at(-1);
+  expect(q.state.latestReply).not.toContain('The ferry');
+  expect(q.state.location).toBe('The ferry');
+  h.add('user', 'I look up.');
+  const request: any = [{ role: 'user', content: 'I look up.' }, { role: 'user', content: 'Preset tail' }, { role: 'assistant', content: 'Prefill' }];
+  const sent: any = await c.intercept(request, { chatId: 'chat-1', generationType: 'normal' });
+  expect(sent.breakdown).toEqual([{ messageIndex: 2, name: 'Grimoire' }]);
+  expect(sent.messages.at(-1)).toEqual(request.at(-1));
+  const note = sent.messages[2];
+  expect(note.role).toBe('system');
+  expect(note.content).toContain(dogs().notice);
+  expect(note.content).not.toContain(dogs().trail[0]);
+  expect(note.content).not.toContain(dogs().behind);
+  expect(note.content).not.toContain(sampleNotebook().threads[0].steps[0].sign);
+  await c.setPace('chat-1', 'quiet');
+  expect(await c.noteFor('chat-1')).not.toContain(dogs().notice);
+});

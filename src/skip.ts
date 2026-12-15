@@ -1,3 +1,4 @@
+import { readyCount } from './roadside';
 import { describeDuration, type StoryClock } from './clock';
 import { dueThreads, partProgress, type Moment, type Notebook } from './notebook';
 
@@ -92,7 +93,7 @@ export function glance(notebook: Notebook, moment: Moment): Glance {
     seeds: { waiting: notebook.seeds.filter(s => s.status === 'waiting').length, planted: notebook.seeds.filter(s => s.status === 'planted').length, paid: notebook.seeds.filter(s => s.status === 'paid').length, echo: notebook.seeds.filter(s => s.status === 'echo').length },
     moments: { possible: notebook.beats.filter(b => b.status === 'possible').length, big: notebook.beats.filter(b => b.status === 'possible' && b.intensity === 'high').length, happened: notebook.beats.filter(b => b.status === 'happened').length },
     people: { total: notebook.people.filter(p => p.status === 'active').length, met: notebook.people.filter(p => p.status === 'active' && p.met).length },
-    ...(notebook.happenings?.length ? { happenings: { ready: notebook.happenings.filter(h => h.status === 'ready').length, grown: notebook.happenings.filter(h => h.status === 'grown').length } } : {}),
+    ...(notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings), grown: notebook.happenings.filter(h => h.status === 'grown').length } } : {}),
     nextInReplies: next, dueNow: dueThreads(notebook, moment).length, part: partProgress(notebook, moment),
   };
 }

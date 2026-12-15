@@ -133,34 +133,40 @@ export function setup(ctx: SpindleFrontendContext) {
 
   const AROUND_HINT = 'Now and then, in a quiet moment, something small happens nearby: dogs tearing past, a shout down the street, a stranger who needs a hand. Walk past and it fades, or comes back later. Follow it and it leads somewhere, sometimes into a whole new storyline.';
   const GOON_HINT = 'The intimate scenes are the main story, and the plot is there to lead to the next one. Grimoire plans storylines around who wants whom, builds the heat between scenes, and counts those scenes as the story moving rather than a pause in it.';
+  const PLANNER_HINT = 'Choose My preset to let your preset lead the story. Grimoire keeps track of people, their voices and how your choices changed things. With the quick check on, small things can happen nearby. You decide which ones to follow.';
   const PLANNER_CHOICES: Array<[string, string]> = [['grimoire', 'Grimoire'], ['preset', 'My preset (Grimoire keeps people and memory)']];
-const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally'], ['wide', 'A big world: new places and people often'], ['close', 'Keep it close: a few places and people']];
+  const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally'], ['wide', 'A big world: new places and people often'], ['close', 'Keep it close: a few places and people']];
   const SHAPE_CHOICES: Array<[string, string]> = [['auto', 'Let Grimoire choose'], ['conflict', 'Conflict: a problem that builds to a climax'], ['kishotenketsu', 'Kishōtenketsu: people and discovery, with a turn instead of a fight']];
   // ----- This chat -----
   function renderStart(view: ChatView) {
     const card = el('section', 'gm-card gm-stack');
-    card.append(el('h2', '', 'Start a story notebook'), el('p', 'gm-small', 'Grimoire reads this chat’s card, your persona, the card’s and the chat’s lorebooks, and anything already said. It writes a private plan for the story: what is really going on, what people want, and the threads that will move over time. You won’t see it unless you open it.'));
+    card.append(el('h2', '', 'Start a story notebook'), el('p', 'gm-small', 'Grimoire reads this chat’s card, your persona, the card’s and the chat’s lorebooks, and anything already said. It keeps a private record of the story and the people in it. The story keeps going as long as you play. You won’t see it unless you open it.'));
     const tone = select([['light', 'Light'], ['balanced', 'Balanced'], ['dark', 'Dark']], view.preferences.tone);
     const twist = el('input'); twist.type = 'checkbox'; twist.checked = view.preferences.twist; twist.style.width = 'auto';
     const twistRow = el('label', 'gm-row gm-small'); twistRow.append(twist, document.createTextNode('A twist is allowed, if one fits'));
-    const grid = el('div', 'gm-stack'); grid.append(labeled('Tone', tone, 'The story keeps going as long as you play: when its threads wrap up, a check-up starts the next part from what happened.'));
+    const grid = el('div', 'gm-stack'); grid.append(labeled('Tone', tone, 'The feel of the story.'));
     const shape = select(SHAPE_CHOICES, view.preferences.shape ?? 'auto');
     const lock = el('input'); lock.type = 'checkbox'; lock.checked = !!view.preferences.lockShape; lock.style.width = 'auto';
     const lockRow = el('label', 'gm-row gm-small'); lockRow.append(lock, document.createTextNode('Keep this shape for the whole chat'));
-    const syncLock = () => { lock.disabled = shape.value === 'auto'; if (lock.disabled) lock.checked = false; };
+    const syncLock = () => { lock.disabled = shape.disabled || shape.value === 'auto'; if (shape.value === 'auto') lock.checked = false; };
     shape.addEventListener('change', syncLock); syncLock();
     grid.append(labeled('How the story is built', shape, 'Grimoire can switch shapes between parts of the story as it goes, unless you keep one.'), lockRow);
     const size = select(SIZE_CHOICES, view.preferences.size ?? 'auto');
     grid.append(labeled('How big the world gets', size, 'Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has.'));
     const planner = select(PLANNER_CHOICES, view.preferences.planner ?? 'grimoire');
-    grid.append(labeled('Who plans the story', planner, 'Grimoire: it plans where the story goes and steers the narrator there. Your preset: for presets that plan the story themselves (their own arc, foreshadowing, off-screen events). Grimoire then leaves the plot alone and keeps the people true and the long memory: voices, who’s here, what came out, what you’ve told people.'));
+    grid.prepend(labeled('Who plans the story', planner, PLANNER_HINT));
     const ideas = el('textarea', 'gm-talk-input'); ideas.rows = 4; ideas.maxLength = 3000; ideas.placeholder = 'Like “a slow-burn romance, trouble with old friends, a trip that goes sideways”, or someone you’d like to meet';
     const keepIdeas = el('input'); keepIdeas.type = 'checkbox'; keepIdeas.style.width = 'auto';
     const keepRow = el('label', 'gm-row gm-small'); keepRow.append(keepIdeas, document.createTextNode('Keep these as lasting notes'));
-    grid.append(labeled('Anything you’d like in this story? (optional)', ideas, 'Grimoire builds the story around your ideas and paces them in over time. It won’t tell you how. Describe someone you’d like to meet and they keep your words.'), keepRow);
+    grid.append(labeled('Anything you’d like in this story? (optional)', ideas, 'Describe someone you’d like to meet or share what you enjoy. Tick the box below to keep your wishes in every reply.'), keepRow);
     const mystery = el('input'); mystery.type = 'checkbox'; mystery.checked = !!view.preferences.mystery; mystery.style.width = 'auto';
     const mysteryRow = el('label', 'gm-row gm-small'); mysteryRow.append(mystery, document.createTextNode('Make it a mystery I can solve'));
     grid.append(mysteryRow, el('p', 'gm-hint', 'Grimoire decides the answer now and never changes it. The narrator is not told, so it can’t give it away or agree with a wrong guess. You can also add one later. If your card already has its own mystery with an answer, leave this off so the two don’t fight.'));
+    const syncPlanner = () => {
+      shape.disabled = twist.disabled = mystery.disabled = planner.value === 'preset';
+      syncLock();
+    };
+    planner.addEventListener('change', syncPlanner); syncPlanner();
     const goon = el('input'); goon.type = 'checkbox'; goon.checked = !!view.preferences.goon; goon.style.width = 'auto';
     const goonRow = el('label', 'gm-row gm-small'); goonRow.append(goon, document.createTextNode('Goon Mode'));
     grid.append(goonRow, el('p', 'gm-hint', GOON_HINT));
@@ -271,7 +277,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     const card = el('section', 'gm-card gm-stack');
     // The chat, whether Grimoire is on, and the switch.
     const hero = el('div', 'gm-hero'), words = el('div');
-    words.append(el('h2', '', view.name || 'This chat'), el('p', 'gm-hint', view.enabled ? 'Grimoire is guiding this story.' : 'Turned off. The narrator gets no notes from Grimoire.'));
+    words.append(el('h2', '', view.name || 'This chat'), el('p', 'gm-hint', view.enabled ? view.preferences.planner === 'preset' ? 'Your preset leads the story. Grimoire keeps the record.' : 'Grimoire is guiding this story.' : 'Turned off. The narrator gets no notes from Grimoire.'));
     hero.append(words, toggle); card.append(hero);
     // Story time and pace, side by side.
     const s = view.sources;
@@ -287,7 +293,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     const pace = el('div', 'gm-stat'); pace.append(heading('h4', 'Pace', 'Auto: Grimoire reads the story’s rhythm and picks. Quiet: no new trouble, so a scene can breathe. Fast: things happen sooner. The same button sits above the message box.'), group, el('p', 'gm-source', PACE_LABELS[view.pace].help));
     const stats = el('div', 'gm-stats'); stats.append(time, pace); card.append(stats);
     if (view.skipHours) card.append(el('p', 'gm-hint', `The narrator will be told that about ${describeDuration(view.skipHours)} have passed.`));
-    card.append(renderChapter(view));
+    if (view.preferences.planner !== 'preset' || view.job?.label === CHAPTER_WORKING) card.append(renderChapter(view));
     // The last update, in one quiet line.
     const foot = el('div', 'gm-foot');
     foot.append(el('span', '', view.summary || 'No updates yet.'), el('span', '', `${view.repliesSinceCheck} ${view.repliesSinceCheck === 1 ? 'reply' : 'replies'} since the last update${view.updatedAt ? ` · saved ${ago(view.updatedAt)}` : ''}`));
@@ -323,7 +329,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     const card = el('section', 'gm-card gm-stack gm-talk');
     if (draftChat !== view.chatId) { draft = ''; draftKeep = false; draftChat = view.chatId; }
     const busy = view.job?.status === 'running', offline = !snapshot?.settings.connectionId;
-    card.append(heading('h4', 'Talk to Grimoire', 'Tell Grimoire what you’d like, like “less romance for now” or “I want a road trip”. The story planner changes its plans to fit, without telling you how. Tick “Keep this as a lasting note” for wishes that should always apply. You can undo a change until the next reply.'), el('p', 'gm-hint', 'Say what you’d like from the story, or ask for ideas. Grimoire changes its plans without telling you what they are.'));
+    card.append(heading('h4', 'Talk to Grimoire', view.preferences.planner === 'preset' ? 'Correct how someone acts or sounds. To guide your preset on every reply, tick Keep this as a lasting note.' : 'Tell Grimoire what you’d like, like “less romance for now” or “I want a road trip”. The story planner changes its plans to fit, without telling you how. Tick “Keep this as a lasting note” for wishes that should always apply. You can undo a change until the next reply.'), el('p', 'gm-hint', 'Say what you’d like from the story, or ask for ideas. Grimoire changes its plans without telling you what they are.'));
     if (view.notes.length) {
       const notes = el('div', 'gm-stack gm-notes'); notes.append(el('p', 'gm-label', 'Your notes'));
       for (const note of view.notes) {
@@ -377,6 +383,10 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     card.append(box, sendRow);
     if (busy && view.job?.kind !== 'talk') card.append(el('p', 'gm-hint', 'Grimoire is updating the notebook. You can send once it’s done.'));
     // A stalled story: say so in the box above, or tap one of these.
+    if (view.preferences.planner === 'preset') {
+      card.append(el('p', 'gm-hint', 'Story feeling stuck? Type $grimoire in your next message. Grimoire will look for a move that fits your preset’s story.'));
+      return card;
+    }
     const stuck = el('div', 'gm-sub gm-stack');
     stuck.append(el('p', 'gm-label', 'Story feeling stuck?'), el('p', 'gm-hint', 'Type $grimoire anywhere in your next message and something happens in that very reply. Or tap one of these: it sets something already in your story in motion, starts small, and you won’t be told what it is.'));
     const chips = el('div', 'gm-chips');
@@ -420,7 +430,7 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
     d.body.append(check, el('p', 'gm-hint', 'Reads the latest chat and updates the plan. Check-ups also run on their own when a scene changes, time jumps, or enough replies pass.'),
       el('div', 'gm-sub'), skipRow, skip, el('div', 'gm-sub'),
       labeled('Keep one story shape for this chat', kept, 'If this part of the story already has the other shape, the change starts with the next part.'), keep, el('div', 'gm-sub'),
-      labeled('Who plans the story', planner, 'Grimoire: it plans where the story goes and steers the narrator there. Your preset: for presets that plan the story themselves (their own arc, foreshadowing, off-screen events). Grimoire then leaves the plot alone and keeps the people true and the long memory: voices, who’s here, what came out, what you’ve told people.'),
+      labeled('Who plans the story', planner, PLANNER_HINT),
       labeled('How big the world gets', size, 'Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has.'), el('div', 'gm-sub'), aroundRow, el('p', 'gm-hint', AROUND_HINT), el('div', 'gm-sub'), goonRow, el('p', 'gm-hint', GOON_HINT), el('div', 'gm-sub'), remove);
     return d.root;
   }
@@ -429,19 +439,26 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
   const STAGE_WORDS: Record<string, string> = { setup: 'setup', rising: 'rising action', climax: 'climax', resolution: 'resolution', ki: 'introduction', sho: 'development', ten: 'the turn', ketsu: 'bringing it together' };
   const part = (title: string, about?: string) => { const s = el('section', 'gm-stack gm-part'); s.append(heading('h4', title, about)); return s; };
   function glancePart(view: ChatView) {
-    const s = part('The plan in numbers', 'Counts from the notebook, so you can see it’s working without reading any of it: how many storylines are open, how many small details have been planted and paid off, how many people you’ve met.'), g = view.glance;
+    const preset = view.preferences.planner === 'preset';
+    const s = preset ? part('What Grimoire is keeping track of') : part('The plan in numbers', 'Counts from the notebook, so you can see it’s working without reading any of it: how many storylines are open, how many small details have been planted and paid off, how many people you’ve met.'), g = view.glance;
     if (!g) return s;
     const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     const speeds = [g.threads.urgent && `${g.threads.urgent} urgent`, g.threads.steady && `${g.threads.steady} steady`, g.threads.slow && `${g.threads.slow} slow`].filter(Boolean).join(', ');
-    const rows: Array<[string, string]> = [
+    const rows: Array<[string, string]> = preset ? [['Main story', 'Your preset']] : [
       ['Story shape', `${g.shape === 'kishotenketsu' ? 'Kishōtenketsu' : 'Conflict'}, ${STAGE_WORDS[g.stage] ?? g.stage}`],
       ['Story threads', `${plural(g.threads.open, 'open thread')}${speeds ? ` (${speeds})` : ''}${g.threads.closed ? `, ${g.threads.closed} finished` : ''}`],
       ['Next development', g.dueNow ? `${plural(g.dueNow, 'development')} ready now` : g.nextInReplies === null ? 'Nothing planned yet' : `within about ${plural(g.nextInReplies, 'reply', 'replies')}, sooner if story time moves`],
       ['Breadcrumbs', `${g.seeds.planted} planted, ${g.seeds.waiting} waiting, ${g.seeds.paid} paid off${g.seeds.echo ? `, ${g.seeds.echo} still out in the world` : ''}`],
-      ['People', `${g.people.total}, ${g.people.met} met so far`],
-      ...(g.happenings ? [['Happenings', `${g.happenings.ready} ready${g.happenings.grown ? `, ${g.happenings.grown} grew into ${g.happenings.grown === 1 ? 'a storyline' : 'storylines'}` : ''}`] as [string, string]] : []),
-      ...(g.part ? [['This part of the story', `about ${g.part.elapsed} of roughly ${g.part.length} replies in`] as [string, string]] : []),
     ];
+    if (!preset && g.part) rows.push(['This part of the story', `about ${g.part.elapsed} of roughly ${g.part.length} replies in`]);
+    rows.push(['People', `${g.people.total}, ${g.people.met} met so far`]);
+    const h = g.happenings;
+    const status = view.preferences.happenings === false ? 'Off for this chat'
+      : !snapshot?.settings.quick.enabled ? 'Needs the quick check'
+      : !snapshot.decisions.available ? 'Quick check unavailable'
+      : view.quick?.ok === false ? 'Last quick check failed'
+      : h?.ready ? `${h.ready} ready` : 'None ready yet';
+    rows.push(['Happenings', status + (h?.grown ? `, ${h.grown} grew into ${h.grown === 1 ? 'a storyline' : 'storylines'}` : '')]);
     const list = el('ul', 'gm-fields');
     for (const [label, value] of rows) { const li = el('li'); li.append(el('span', '', label), el('span', 'gm-dot', value)); list.append(li); }
     s.append(list);
@@ -449,10 +466,11 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
   }
   /** The number that says whether Grimoire is doing its job: did the story go where it planned? */
   function landPart(view: ChatView) {
-    const s = part('Did the plan land?', 'How often the narrator actually brought in what Grimoire planned, counted by the quick check after each reply. This is the number that matters: a good plan the narrator ignores does nothing. If it stays low, your preset is probably running its own plot; try turning its plot or arc options off.');
+    const preset = view.preferences.planner === 'preset';
+    const s = preset ? part('Happenings around you') : part('Did the plan land?', 'How often the narrator actually brought in what Grimoire planned, counted by the quick check after each reply. This is the number that matters: a good plan the narrator ignores does nothing. If it stays low, your preset is probably running its own plot; try turning its plot or arc options off.');
     const rows: string[] = [];
-    if (view.staged) rows.push(`Ready-made moves: ${view.staged.used} of ${view.staged.offered} came in as planned.`);
-    if (view.follow) rows.push(`Planned steps whose moment had come: ${view.follow.used} of the last ${view.follow.offered} happened.${view.follow.used * 4 < view.follow.offered ? ' That is low.' : ''}`);
+    if (!preset && view.staged) rows.push(`Ready-made moves: ${view.staged.used} of ${view.staged.offered} came in as planned.`);
+    if (!preset && view.follow) rows.push(`Planned steps whose moment had come: ${view.follow.used} of the last ${view.follow.offered} happened.${view.follow.used * 4 < view.follow.offered ? ' That is low.' : ''}`);
     const h = view.happenings;
     if (h) rows.push(`Happenings: ${h.shown} came up in recent replies. You looked at ${h.looked} and followed ${h.followed}.${h.grown ? ` ${h.grown} grew into ${h.grown === 1 ? 'a storyline' : 'storylines'}.` : ''}`);
     if (!rows.length) rows.push(snapshot?.settings.quick.enabled ? 'Not enough replies yet. This fills in as you play.' : 'Turn on the reply checker to count this.');
@@ -564,6 +582,11 @@ const SIZE_CHOICES: Array<[string, string]> = [['auto', 'Let it grow naturally']
         const bits = [time(r.ms), r.tokens?.thinking ? `${num(r.tokens.thinking)} thinking tokens` : '', r.tokens?.output !== undefined ? `${num(r.tokens.output)} tokens out` : r.chars ? `${num(r.chars)} characters out` : '', r.tokens?.input !== undefined ? `${num(r.tokens.input)} tokens in` : '', r.model ? r.model.split('/').at(-1)! : '', r.backup ? 'backup connection' : '', r.ok ? '' : `failed (${r.error ?? 'error'})`].filter(Boolean);
         li.append(el('span', '', r.step), el('span', 'gm-dot', bits.join(' · ')));
         list.append(li);
+        const h = r.happenings;
+        if (h) {
+          const request = h.requested === null ? 'No new happenings requested' : h.requested ? `Asked for ${h.requested} new ${h.requested === 1 ? 'happening' : 'happenings'}` : 'Enough happenings already';
+          list.append(el('li', 'gm-meta', `${request} · ${h.returned} returned · ${h.ready} ready`));
+        }
         if (r.sentBack) list.append(el('li', 'gm-meta', `↳ sent back for a second try: ${r.sentBack}`));
       }
       if (t.waiting) { const li = el('li'), wait = el('span', 'gm-dot'); wait.append(document.createTextNode('waiting for the model · '), since(t.waiting.since)); li.append(el('span', '', t.waiting.step), wait); list.append(li); }

@@ -95,12 +95,12 @@ function describeDuration(hours) {
   if (hours < 1)
     return `${Math.max(1, Math.round(hours * 60))} minutes`;
   if (hours < 48) {
-    const n = Math.round(hours);
-    return `${n} hour${n === 1 ? "" : "s"}`;
+    const n2 = Math.round(hours);
+    return `${n2} hour${n2 === 1 ? "" : "s"}`;
   }
   if (hours < 24 * 14) {
-    const n = Math.round(hours / 24);
-    return `${n} days`;
+    const n2 = Math.round(hours / 24);
+    return `${n2} days`;
   }
   const n = Math.round(hours / 168);
   return `${n} weeks`;
@@ -277,9 +277,9 @@ function sha256Bytes(data) {
     for (let i = 0;i < 16; i++)
       w[i] = view.getUint32(offset + i * 4);
     for (let i = 16;i < 64; i++) {
-      const a = w[i - 15], b = w[i - 2];
-      const s0 = (a >>> 7 | a << 25) ^ (a >>> 18 | a << 14) ^ a >>> 3;
-      const s1 = (b >>> 17 | b << 15) ^ (b >>> 19 | b << 13) ^ b >>> 10;
+      const a2 = w[i - 15], b2 = w[i - 2];
+      const s0 = (a2 >>> 7 | a2 << 25) ^ (a2 >>> 18 | a2 << 14) ^ a2 >>> 3;
+      const s1 = (b2 >>> 17 | b2 << 15) ^ (b2 >>> 19 | b2 << 13) ^ b2 >>> 10;
       w[i] = w[i - 16] + s0 + w[i - 7] + s1 >>> 0;
     }
     let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
@@ -506,6 +506,11 @@ class Trace {
     if (last)
       last.sentBack = reason.slice(0, 200);
   };
+  happenings(requested, raw, ready) {
+    const last = this.requests.at(-1);
+    if (last)
+      last.happenings = { requested, returned: Array.isArray(raw) ? raw.length : 0, ready };
+  }
   nextBackup = false;
   backup = () => {
     this.nextBackup = true;
@@ -672,6 +677,7 @@ function withBackup(main, backup, onBackup) {
 // src/roadside.ts
 var ROADSIDE = Object.freeze({
   max: 12,
+  minimum: 3,
   ready: 5,
   finished: 6,
   trail: 4,
@@ -820,7 +826,8 @@ function validateHappenings(value, personIds, threadIds) {
 }
 var finished = (h, threads) => h.status === "done" || h.status === "dropped" || h.status === "grown" && !threads.some((t) => t.id === h.thread && t.status !== "closed");
 function trim(list, threads) {
-  const ready = list.filter((h) => h.status === "ready"), done = list.filter((h) => finished(h, threads));
+  const ready = list.filter((h) => h.status === "ready").sort((a, b) => Number(usable(b)) - Number(usable(a)));
+  const done = list.filter((h) => finished(h, threads));
   const drop = new Set([...ready.slice(ROADSIDE.ready), ...done.slice(0, Math.max(0, done.length - ROADSIDE.finished))]);
   return list.filter((h) => !drop.has(h)).slice(-ROADSIDE.max);
 }
@@ -889,6 +896,15 @@ function carryProgress(result, newer) {
   });
   return changed ? { ...result, happenings } : result;
 }
+function usable(h) {
+  return h.status === "ready" && (h.trail.length > 0 || !!h.returning);
+}
+function readyCount(list) {
+  return (list ?? []).filter(usable).length;
+}
+function happeningsNeeded(list) {
+  return Math.max(0, ROADSIDE.minimum - readyCount(list));
+}
 function activeHappening(notebook) {
   return (notebook.happenings ?? []).find((h) => h.status === "out" || h.status === "following");
 }
@@ -900,7 +916,7 @@ function chooseHappening(notebook, reply, random) {
   if (reply - last < ROADSIDE.gap)
     return null;
   const stalled = notebook.rhythm === "stalled";
-  const ready = list.filter((h) => h.status === "ready" && (h.back === undefined || h.back <= reply) && (!h.loud || stalled) && (h.trail.length > 0 || !!h.returning));
+  const ready = list.filter((h) => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || stalled));
   if (!ready.length || random() >= ROADSIDE.chance)
     return null;
   const lastTone = [...list].filter((h) => h.at !== undefined).sort((a, b) => b.at - a.at)[0]?.tone;
@@ -1046,14 +1062,14 @@ function happeningLines(notebook, reply, options) {
     return [];
   const short = clip(h.returning && h.again ? h.again : h.notice, 120), notMystery = options.mystery ? " It has nothing to do with the mystery." : "";
   if (h.status === "out" && h.shownAt === undefined) {
-    if (!options.offer || reply - (h.at ?? reply) >= ROADSIDE.wait)
+    if (!options.offer || notebook.rhythm !== "calm" && notebook.rhythm !== "stalled" || reply - (h.at ?? reply) >= ROADSIDE.wait)
       return [];
     const loud = (h.loud || h.returning) && notebook.rhythm === "stalled";
     if (loud)
       return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
     if (h.returning && h.again)
       return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much; what the player does about it is theirs.${notMystery}`];
-    return [`Something at the edge of the scene, if it fits now: ${end(h.notice)} I show only this much: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
+    return [`Something at the edge of the scene: ${end(h.notice)} Unless the player has moved on or the moment has changed, I show just that in passing: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
   }
   if (h.status === "out") {
     if (reply - (h.shownAt ?? reply) >= ROADSIDE.window || !h.trail[0])
@@ -1086,13 +1102,15 @@ function happeningRate(log, notebook) {
   return shown || looked || followed || grown ? { shown, looked, followed, grown } : null;
 }
 var ROADSIDE_SHAPE = `"happenings": [{"id": "dogs-mill-road", "notice": "what reaches the player at the edge of a scene, as it reaches them: a sound, someone passing, a call for help, something out of place (narrator-safe, never an explanation)", "trail": ["what they find first if they go after it", "what they find next", "the last find: for a small one, its payoff; for one with teeth, a threshold where it becomes a storyline"], "behind": "what is really going on, who is behind it, and why (hidden)", "again": "how it comes back later if the player lets it go: closer, with more at stake (narrator-safe)", "where": "the kinds of places it can happen", "tone": "funny|warm|sad|eerie|tense|strange", "size": "small|teeth", "loud": false, "ties": ["ids of people or storylines it touches"], "status": "ready|dropped", "thread": "once one with teeth the player follows grows into a storyline: that thread's id"}]`;
-var ROADSIDE_KEEP = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
+var ROADSIDE_WRITE = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
   - Each is a small story of its own, with someone behind it for reasons of their own. "notice" is only what reaches the player. "trail" is two to four things to find, each a little further in; finds are things discovered, never actions the player takes. For a small one the last find is its payoff (a laugh, a tip, a favor owed, a bit of gossip, a sad little truth); for one with teeth it is a threshold (a door, a name, a body) where it becomes a storyline.
   - Mix them: about two small for every one with teeth, and tones that vary. Finished ones stay in the list for a while: never repeat one of those, or the same kind of thing. At least one in three touches someone or something already in the story ("ties"); the rest bring in new people and places that make the world bigger, and some lead somewhere else, so following them takes the player out into the world.
   - Never something that solves the player's problems, hands them an answer, or turns up by convenient coincidence; never a clue to a mystery; never a stock opener (a hooded stranger, a mysterious letter, a dying man with a map). Prefer ordinary life with something off about it.
   - "loud" is rare, at most one in the set: it comes right into the scene and can't be ignored (a fire, a brawl spilling in, someone bursting through the door). It is only used when the story has stalled.
-  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up right where the trail ends; give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
-  - When the player goes after something the narrator brought in on its own and it matters, treat it the same way: grow it into a side storyline with a hidden truth that fits everything shown so far.
+`;
+var ROADSIDE_GROW = `  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up at the very next unseen find (the player has seen "found" finds, zero if absent). Carry the remaining trail into the steps in order, without replaying or skipping ahead. If they reached the end, pick up there. Give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
+`;
+var ROADSIDE_KEEP = ROADSIDE_WRITE + ROADSIDE_GROW + `  - When the player goes after something the narrator brought in on its own and it matters, treat it the same way: grow it into a side storyline with a hidden truth that fits everything shown so far.
   - One the player let go partway ("done" with finds given): what is behind it goes on without them. Consider an echo seed for how they hear of it.
 `;
 
@@ -1209,7 +1227,7 @@ function validateNotebook(value) {
   const threads = unique(list(input.threads, "threads", LIMITS.threads).map((item, i) => {
     const t = record3(item), path = `threads[${i}]`;
     const steps = unique(list(t.steps, `${path}.steps`, LIMITS.steps).map((raw, j) => {
-      const s = record3(raw), { at, afterHours: after } = s, p = `${path}.steps[${j}]`;
+      const s = record3(raw), at = s.at, after = s.afterHours, p = `${path}.steps[${j}]`;
       if (typeof after !== "number" || !Number.isFinite(after) || after < 0 || after > 24 * 365)
         fail(`${p}.afterHours must be a number of story hours.`);
       return {
@@ -1282,7 +1300,7 @@ function validateNotebook(value) {
       ...s.quick === true ? { quick: true } : {}
     };
   }), "seeds");
-  const covers = unique((input.covers === undefined ? [] : list(input.covers, "covers", LIMITS.covers)).map((item, i) => {
+  const covers2 = unique((input.covers === undefined ? [] : list(input.covers, "covers", LIMITS.covers)).map((item, i) => {
     const c = record3(item), path = `covers[${i}]`;
     const by = c.by === "player" ? "player" : typeof c.by === "string" && personIds.has(c.by) ? c.by : fail(`${path}.by must be "player" or the id of someone in people.`);
     return {
@@ -1312,7 +1330,7 @@ function validateNotebook(value) {
   }), "buildings");
   return {
     version: 1,
-    covers,
+    covers: covers2,
     buildings,
     arc: {
       shape,
@@ -1387,11 +1405,11 @@ function mergeRevision(previous, revised, now, options = {}) {
   }
   const fresh = withoutTimes(holdStage(previous, holdTurn(previous, revised), moment(now)));
   fresh.people = fresh.people.map((p) => {
-    const old = previous.people.find((x) => x.id === p.id), { driftAt: _d, ...rest } = p;
-    return { ...rest, own: old?.own ?? "", ...p.drift && old?.drift === p.drift && old.driftAt !== undefined ? { driftAt: old.driftAt } : {} };
+    const old = previous.people.find((x) => x.id === p.id), { driftAt: _d, ...rest2 } = p;
+    return { ...rest2, own: old?.own ?? "", ...p.drift && old?.drift === p.drift && old.driftAt !== undefined ? { driftAt: old.driftAt } : {} };
   });
   const lost = previous.story.cameOut.filter((r) => !fresh.story.cameOut.some((x) => sameText(x.text, r.text)));
-  const story = { ...fresh.story, cameOut: carryRevealed(previous, [...fresh.story.cameOut, ...lost.map(({ text }) => ({ text }))]) };
+  const story = { ...fresh.story, cameOut: carryRevealed(previous, [...fresh.story.cameOut, ...lost.map(({ text: text2 }) => ({ text: text2 }))]) };
   const { mystery: _given, happenings: _h, ...rest } = fresh, mystery = lockMystery(previous.mystery, revised.mystery, options.newMystery === true);
   const happenings = mergeHappenings(previous.happenings, fresh.happenings, fresh.threads);
   return growHappenings(previous, settleMystery(stamp({ ...rest, ...mystery ? { mystery } : {}, ...happenings ? { happenings } : {}, story, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map((thread) => {
@@ -1451,7 +1469,7 @@ function withoutTimes(notebook) {
     ...notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {},
     ...notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {},
     arc,
-    story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) },
+    story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text: text2 }) => ({ text: text2 })) },
     seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed),
     beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
     threads: notebook.threads.map(({ startAt: _start, startReply: _reply, ...thread }) => ({ ...thread, steps: thread.steps.map(({ at: _at, atReply: _atReply, quick: _k, ...step }) => step) }))
@@ -1485,8 +1503,8 @@ function fillReplies(notebook, reply) {
   })) };
 }
 var sameText = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
-function carryRevealed(previous, list) {
-  return list.map((r) => {
+function carryRevealed(previous, list2) {
+  return list2.map((r) => {
     const old = previous.story.cameOut.find((x) => sameText(x.text, r.text));
     return old?.atReply !== undefined ? { ...r, atReply: old.atReply } : r;
   });
@@ -1574,13 +1592,13 @@ function minGap(waits, speed) {
 function nextStep(thread, now) {
   if (thread.status !== "open")
     return null;
-  const index = thread.steps.findIndex((step) => step.status === "waiting");
+  const index = thread.steps.findIndex((step2) => step2.status === "waiting");
   if (index < 0)
     return null;
   const m = moment(now), earlier = thread.steps.slice(0, index).reverse();
-  const base = Math.min(earlier.find((step) => step.at !== undefined)?.at ?? thread.startAt ?? m.hours, m.hours);
+  const base = Math.min(earlier.find((step2) => step2.at !== undefined)?.at ?? thread.startAt ?? m.hours, m.hours);
   const step = thread.steps[index];
-  const fromReply = earlier.find((step) => step.atReply !== undefined)?.atReply ?? thread.startReply;
+  const fromReply = earlier.find((step2) => step2.atReply !== undefined)?.atReply ?? thread.startReply;
   const since = m.reply !== undefined && fromReply !== undefined ? m.reply - fromReply : undefined;
   const gap = step.now || since === undefined || !m.waits ? true : since >= minGap(m.waits, thread.speed);
   const byTime = m.hours >= base + step.afterHours && gap;
@@ -1608,9 +1626,9 @@ function overlayMystery(base, changes) {
   const c = record4(changes), out = structuredClone(base);
   const clues = [...base.clues];
   for (const item of array2(c.clues)) {
-    const raw = record4(item), id = slug2(raw.id), at = clues.findIndex((x) => x.id === id);
+    const raw = record4(item), id2 = slug2(raw.id), at = clues.findIndex((x) => x.id === id2);
     if (at >= 0)
-      clues[at] = { ...clues[at], ...raw, id };
+      clues[at] = { ...clues[at], ...raw, id: id2 };
     else
       clues.push(raw);
   }
@@ -1637,15 +1655,15 @@ function tidyMystery(value, who, threads, previous) {
   const person = (v) => who.get(slug2(v)) ?? "";
   const seen = new Set;
   const clues = array2(input.clues).map((raw) => {
-    const c = record4(raw), text = plain2(c.text ?? c.detail, 300);
-    let id = slug2(c.id) || slug2(text).slice(0, 30) || "clue";
-    for (let n = 2;seen.has(id); n++)
-      id = `${id.replace(/-\d+$/, "")}-${n}`;
-    seen.add(id);
+    const c = record4(raw), text2 = plain2(c.text ?? c.detail, 300);
+    let id2 = slug2(c.id) || slug2(text2).slice(0, 30) || "clue";
+    for (let n = 2;seen.has(id2); n++)
+      id2 = `${id2.replace(/-\d+$/, "")}-${n}`;
+    seen.add(id2);
     const points = /false|red|herring|mislead|decoy/i.test(plain2(c.points, 40)) ? "false" : "truth";
     return {
-      id,
-      text,
+      id: id2,
+      text: text2,
       where: plain2(c.where, 200),
       people: [...new Set(array2(c.people).map(person).filter(Boolean))].slice(0, 4),
       means: plain2(c.means, 400),
@@ -1686,37 +1704,37 @@ function tidyMystery(value, who, threads, previous) {
 function validateMystery(value, personIds, threadIds) {
   if (value === undefined || value === null)
     return;
-  const m = record4(value), fail = (message) => {
+  const m = record4(value), fail2 = (message) => {
     throw new NotebookError(message);
   };
-  const text = (v, path, max, required = false) => {
+  const text2 = (v, path, max, required = false) => {
     if (v === undefined || v === null)
       v = "";
     if (typeof v !== "string")
-      fail(`mystery.${path} must be text.`);
+      fail2(`mystery.${path} must be text.`);
     const out = v.trim();
     if (out.length > max)
-      fail(`mystery.${path} must be at most ${max} characters.`);
+      fail2(`mystery.${path} must be at most ${max} characters.`);
     if (required && !out)
-      fail(`mystery.${path} must not be empty.`);
+      fail2(`mystery.${path} must not be empty.`);
     return out;
   };
-  const count = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1e7 ? v : undefined;
+  const count3 = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1e7 ? v : undefined;
   const ids = new Set;
   const clues = array2(m.clues).slice(0, MYSTERY.clues + 4).map((raw, i) => {
-    const c = record4(raw), id = typeof c.id === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(c.id) ? c.id : fail(`mystery.clues[${i}].id must be a short lowercase id.`);
-    if (ids.has(id))
-      fail(`mystery.clues has two clues with the id "${id}".`);
-    ids.add(id);
+    const c = record4(raw), id2 = typeof c.id === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(c.id) ? c.id : fail2(`mystery.clues[${i}].id must be a short lowercase id.`);
+    if (ids.has(id2))
+      fail2(`mystery.clues has two clues with the id "${id2}".`);
+    ids.add(id2);
     return {
-      id,
-      text: text(c.text, `clues[${i}].text`, 300, true),
-      where: text(c.where, `clues[${i}].where`, 200),
+      id: id2,
+      text: text2(c.text, `clues[${i}].text`, 300, true),
+      where: text2(c.where, `clues[${i}].where`, 200),
       people: array2(c.people).filter((p) => typeof p === "string" && personIds.has(p)).slice(0, 4),
-      means: text(c.means, `clues[${i}].means`, 400),
+      means: text2(c.means, `clues[${i}].means`, 400),
       points: c.points === "false" ? "false" : "truth",
       status: c.status === "found" ? "found" : "hidden",
-      ...count(c.foundAt) !== undefined ? { foundAt: count(c.foundAt) } : {},
+      ...count3(c.foundAt) !== undefined ? { foundAt: count3(c.foundAt) } : {},
       ...c.quick === true ? { quick: true } : {}
     };
   });
@@ -1724,32 +1742,32 @@ function validateMystery(value, personIds, threadIds) {
     const s = record4(raw);
     if (typeof s.person !== "string" || !personIds.has(s.person))
       return null;
-    return { person: s.person, motive: text(s.motive, `suspects[${i}].motive`, 300), says: text(s.says, `suspects[${i}].says`, 400), tell: text(s.tell, `suspects[${i}].tell`, 300), did: text(s.did, `suspects[${i}].did`, 500) };
+    return { person: s.person, motive: text2(s.motive, `suspects[${i}].motive`, 300), says: text2(s.says, `suspects[${i}].says`, 400), tell: text2(s.tell, `suspects[${i}].tell`, 300), did: text2(s.did, `suspects[${i}].did`, 500) };
   }).filter((s) => !!s);
   const theories = array2(m.theories).slice(-MYSTERY.theories).map((raw, i) => {
     const t = record4(raw);
     return {
-      text: text(t.text, `theories[${i}].text`, 300, true),
+      text: text2(t.text, `theories[${i}].text`, 300, true),
       verdict: t.verdict === "right" || t.verdict === "partly" ? t.verdict : "wrong",
-      ...count(t.atReply) !== undefined ? { atReply: count(t.atReply) } : {},
+      ...count3(t.atReply) !== undefined ? { atReply: count3(t.atReply) } : {},
       ...t.quick === true ? { quick: true } : {}
     };
   });
   return {
-    question: text(m.question, "question", 300, true),
-    answer: text(m.answer, "answer", 600, true),
+    question: text2(m.question, "question", 300, true),
+    answer: text2(m.answer, "answer", 600, true),
     culprit: typeof m.culprit === "string" && personIds.has(m.culprit) ? m.culprit : "",
-    how: text(m.how, "how", 500),
-    why: text(m.why, "why", 500),
-    ifUnsolved: text(m.ifUnsolved, "ifUnsolved", 400),
+    how: text2(m.how, "how", 500),
+    why: text2(m.why, "why", 500),
+    ifUnsolved: text2(m.ifUnsolved, "ifUnsolved", 400),
     thread: typeof m.thread === "string" && threadIds.has(m.thread) ? m.thread : "",
     suspects,
     clues,
     theories,
     status: m.status === "solved" || m.status === "revealed" ? m.status : "open",
-    fix: text(m.fix, "fix", 400),
-    ...count(m.startReply) !== undefined ? { startReply: count(m.startReply) } : {},
-    ...count(m.endReply) !== undefined ? { endReply: count(m.endReply) } : {}
+    fix: text2(m.fix, "fix", 400),
+    ...count3(m.startReply) !== undefined ? { startReply: count3(m.startReply) } : {},
+    ...count3(m.endReply) !== undefined ? { endReply: count3(m.endReply) } : {}
   };
 }
 function mysteryProblems(notebook) {
@@ -1805,7 +1823,7 @@ function mysteryPlayable(notebook) {
   return !!m && m.answer.length >= 20 && m.clues.filter((c) => c.points === "truth" && c.means).length >= 3 && m.suspects.length >= 2 && !!notebook.threads.find((t) => t.id === m.thread);
 }
 var STOP = new Set(["with", "from", "that", "this", "near", "when", "where", "into", "their", "them", "they", "have", "someone", "something", "about", "after", "before", "while", "there", "under", "over", "took", "take", "then", "what", "were", "been", "will", "would", "could", "because", "which", "only", "also", "really", "himself", "herself", "itself", "other", "another", "during", "night", "really"]);
-var tokens = (text) => text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !STOP.has(w));
+var tokens = (text2) => text2.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && !STOP.has(w));
 function leakTest(notebook) {
   const m = notebook.mystery;
   if (!m || m.status !== "open" || m.answer.length < 20)
@@ -1814,15 +1832,15 @@ function leakTest(notebook) {
   const names = culprit ? [culprit.name, ...culprit.aliases].map((n) => n.toLowerCase()).filter((n) => n.length >= 3) : [];
   const open = new Set([...tokens(m.question), ...names.flatMap(tokens)]);
   const key = new Set(tokens(`${m.answer} ${m.how} ${m.why}`).filter((w) => !open.has(w)));
-  const score = (text) => new Set(tokens(text).filter((w) => key.has(w))).size;
-  return (text, own = false) => {
-    if (!text)
+  const score = (text2) => new Set(tokens(text2).filter((w) => key.has(w))).size;
+  return (text2, own = false) => {
+    if (!text2)
       return false;
-    const low = text.toLowerCase();
+    const low = text2.toLowerCase();
     if (low.includes(m.answer.toLowerCase()))
       return true;
     const named = names.some((n) => low.includes(n));
-    return own ? score(text) >= 4 : named && score(text) >= 3 || score(text) >= 5;
+    return own ? score(text2) >= 4 : named && score(text2) >= 3 || score(text2) >= 5;
   };
 }
 function mysteryLeaks(notebook) {
@@ -1984,10 +2002,10 @@ function settleMystery(notebook) {
       return notebook;
     return { ...notebook, threads: notebook.threads.map((t) => t.id !== m.thread ? t : { ...t, status: "open", closedReason: "", hint: t.hint || m.question }) };
   }
-  const told = notebook.story.cameOut.some((r) => same(r.text, m.answer));
-  return told ? notebook : { ...notebook, story: { ...notebook.story, hiddenTruth: notebook.story.hiddenTruth.filter((t) => !same(t, m.answer)), cameOut: [...notebook.story.cameOut, { text: m.answer }].slice(-12) } };
+  const told2 = notebook.story.cameOut.some((r) => same(r.text, m.answer));
+  return told2 ? notebook : { ...notebook, story: { ...notebook.story, hiddenTruth: notebook.story.hiddenTruth.filter((t) => !same(t, m.answer)), cameOut: [...notebook.story.cameOut, { text: m.answer }].slice(-12) } };
 }
-var words = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3 && !["with", "from", "that", "this", "near", "room", "when", "where", "into", "their", "them", "they", "have", "someone", "something", "about", "after", "before", "while", "there"].includes(w)));
+var words = (text2) => new Set(text2.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3 && !["with", "from", "that", "this", "near", "room", "when", "where", "into", "their", "them", "they", "have", "someone", "something", "about", "after", "before", "while", "there"].includes(w)));
 var shared = (a, b) => {
   const x = words(a), y = words(b);
   return [...x].filter((w) => y.has(w)).length;
@@ -2021,10 +2039,10 @@ function runsOut(m, now) {
   const allFound = m.clues.filter((c) => c.points === "truth").every((c) => c.status === "found");
   return allFound && now.reply - lastProgress(m) >= steady * 2 || now.reply - m.startReply >= slow * 4 && now.reply - lastProgress(m) >= steady;
 }
-var end2 = (text) => `${text.trim().replace(/[.!?]+$/, "")}.`;
-var asked = (text) => /[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
-var clip2 = (text, max) => {
-  const t = text.trim();
+var end2 = (text2) => `${text2.trim().replace(/[.!?]+$/, "")}.`;
+var asked = (text2) => /[.!?]$/.test(text2.trim()) ? text2.trim() : `${text2.trim()}.`;
+var clip2 = (text2, max) => {
+  const t = text2.trim();
   return t.length <= max ? t : `${t.slice(0, max).replace(/\s+\S*$/, "")}\u2026`;
 };
 function mysteryNote(notebook, present, place, now, quiet) {
@@ -2073,12 +2091,12 @@ function cluesToCheck(m, scene, people, now, max = 5) {
   if (m.status !== "open")
     return [];
   const hidden = m.clues.filter((c) => c.status === "hidden");
-  const text = scene.toLowerCase();
-  const named = (c) => c.people.some((id) => {
-    const p = people.find((x) => x.id === id);
-    return !!p && [p.name, ...p.aliases].some((n) => n.length >= 3 && text.includes(n.toLowerCase()));
+  const text2 = scene.toLowerCase();
+  const named = (c) => c.people.some((id2) => {
+    const p = people.find((x) => x.id === id2);
+    return !!p && [p.name, ...p.aliases].some((n) => n.length >= 3 && text2.includes(n.toLowerCase()));
   });
-  const offered = clueNow(m, people.filter((p) => [p.name, ...p.aliases].some((n) => n.length >= 3 && text.includes(n.toLowerCase()))).map((p) => p.id), scene, now)?.clue.id;
+  const offered = clueNow(m, people.filter((p) => [p.name, ...p.aliases].some((n) => n.length >= 3 && text2.includes(n.toLowerCase()))).map((p) => p.id), scene, now)?.clue.id;
   const score = (c) => (c.id === offered ? 4 : 0) + (named(c) ? 2 : 0) + (overlap(c.where, scene) ? 1 : 0) + (overlap(c.text, scene) ? 2 : 0);
   return [...hidden].sort((a, b) => score(b) - score(a)).slice(0, max);
 }
@@ -2111,14 +2129,14 @@ var MYSTERY_KEEP = `- The mystery: "mystery" holds a mystery whose answer is loc
 
 // src/note.ts
 function liveClock(saved, values, types) {
-  const clock = { ...saved }, sources = { day: "notebook", hour: saved.hour === null ? "unknown" : "notebook", exact: false };
+  const clock2 = { ...saved }, sources = { day: "notebook", hour: saved.hour === null ? "unknown" : "notebook", exact: false };
   const labels = [];
   for (const [name, value] of Object.entries(values)) {
     const type = types[name];
     if (type === "date" || type === "datetime") {
       const day = readDay(value);
       if (day) {
-        clock.day = day.day;
+        clock2.day = day.day;
         sources.day = "tracker";
         labels.push(value);
       }
@@ -2126,7 +2144,7 @@ function liveClock(saved, values, types) {
     if (type === "time" || type === "datetime") {
       const time = readTime(value);
       if (time) {
-        clock.hour = time.hour;
+        clock2.hour = time.hour;
         sources.hour = "tracker";
         sources.exact = time.exact;
         if (!labels.includes(value))
@@ -2135,21 +2153,21 @@ function liveClock(saved, values, types) {
     }
   }
   if (labels.length)
-    clock.label = labels.join(", ").slice(0, 160);
-  return { clock, sources };
+    clock2.label = labels.join(", ").slice(0, 160);
+  return { clock: clock2, sources };
 }
-var words2 = (text) => text.trim().length >= 3;
-var end3 = (text) => `${text.trim().replace(/[.!?]+$/, "")}.`;
-function mentioned(person, text) {
-  return [person.name, ...person.aliases].filter(words2).some((name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text));
+var words2 = (text2) => text2.trim().length >= 3;
+var end3 = (text2) => `${text2.trim().replace(/[.!?]+$/, "")}.`;
+function mentioned(person, text2) {
+  return [person.name, ...person.aliases].filter(words2).some((name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text2));
 }
 function presentPeople(notebook, narrated, trackerPresent) {
   const where = spaces(trackerPresent?.trim() ? trackerPresent : narrated);
   return notebook.people.filter((person) => person.status === "active" && mentioned(person, where));
 }
 function spokenOf(notebook, recent, here) {
-  const text = spaces(recent);
-  return notebook.people.filter((person) => person.status === "active" && !here.includes(person) && mentioned(person, text));
+  const text2 = spaces(recent);
+  return notebook.people.filter((person) => person.status === "active" && !here.includes(person) && mentioned(person, text2));
 }
 var PACE = {
   quiet: "Pace: quiet. Let this scene breathe. Do not start new trouble or new threads. Anything already urgent still plays out.",
@@ -2197,8 +2215,8 @@ function seedPlan(notebook, now) {
   const ready = planted.filter((s) => (s.pays === "turn" ? atTurn : reply !== undefined && s.plantedAt !== undefined && reply - s.plantedAt >= gap) && open(s));
   return { plant, ready, echo };
 }
-function fit(text, max) {
-  const t = text.replace(/\s+/g, " ").trim();
+function fit(text2, max) {
+  const t = text2.replace(/\s+/g, " ").trim();
   if (t.length <= max)
     return t;
   const cut = t.slice(0, max), stop = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
@@ -2214,12 +2232,20 @@ function pushLines(push) {
   lines.push(push.only ? "Their message holds no action this time: their character carries on with what they were already doing. I write no new choices, words, or actions for them; the world moves." : "What they wrote happens first and fully, as they wrote it; the development builds on it.");
   return lines;
 }
+function presetSide(notebook, now, state) {
+  if (notebook.rhythm === "peak" || notebook.rhythm === "aftermath")
+    return;
+  const grown = new Set(notebook.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
+  if (!grown.size)
+    return;
+  return dueThreads(notebook, now).find(({ thread, step }) => grown.has(thread.id) && step.sign && (state.pace !== "quiet" || thread.speed === "urgent") && !state.blocked?.includes(step.id) && (!state.open || step.now || state.open.includes(step.id)) && (!step.with?.length || step.with.every((id2) => state.present?.includes(id2))));
+}
 function lightNote(input) {
   const { notebook } = input;
   const present = presentPeople(notebook, input.narrated ?? input.recent, input.trackerPresent);
   const guided = !!input.guided, m = typeof input.now === "number" ? { hours: input.now } : input.now;
   const parts = [];
-  const head = ["Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story: it goes where it is going."];
+  const head = ["Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story. I never supply the player\u2019s words or decisions, or treat private thoughts as requests."];
   if (guided)
     head.push(GUIDED);
   const wishes = (input.notes ?? []).map((n) => n.trim()).filter(Boolean).slice(0, 8);
@@ -2227,30 +2253,36 @@ function lightNote(input) {
     head.push(`The player's standing wishes for this story: ${wishes.map(end3).join(" ")}`.slice(0, 900));
   if (input.push && !guided)
     head.push(...pushLines(input.push), ...input.push.look ? [] : ["My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere."]);
-  const around = guided || input.intimate ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !input.push, mystery: notebook.mystery?.status === "open" });
-  const grown = new Set((notebook.happenings ?? []).filter((h) => h.status === "grown" && h.thread).map((h) => h.thread));
-  const side = guided || input.intimate || input.push ? [] : dueThreads(notebook, m).filter((d) => grown.has(d.thread.id)).slice(0, 1);
-  for (const { thread, step } of side)
-    around.push(`A side storyline the player chose to follow: ${thread.title}: ${fit(step.sign || step.text, 320)}${step.cost ? ` It comes with a catch: ${end3(fit(step.cost, 200))}` : ""} I bring it in when the scene gives it a natural way in, as something they can act on, and stop there. Why it matters: ${fit(thread.hint || thread.title, 200)}`);
+  const hold = guided || input.intimate || input.scene || input.reworking;
+  const around = hold ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !input.push && !input.noNewHappening && input.pace !== "quiet", mystery: notebook.mystery?.status === "open" });
+  const side = hold || input.push || around.length ? undefined : presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map((p) => p.id) });
+  if (side) {
+    const { thread, step } = side;
+    around.push(`A side storyline the player chose to follow: ${thread.title}. I show only this now: ${end3(fit(step.sign, 320))}${step.cost ? ` It comes with a catch: ${end3(fit(step.cost, 200))}` : ""} I stop there. The player's response is theirs.`);
+  }
   head.push(...around);
   parts.push(head);
   if (present.length) {
-    const people = ["People here and what drives them (give each one their own voice; nobody should sound like anyone else; a sample line shows how someone sounds, never repeat it word for word):"];
-    for (const person of present.slice(0, 4))
-      people.push(`- ${person.name}${person.role ? ` (${fit(person.role, 80)})` : ""}: wants ${fit(end3(person.wants || "nothing stated yet"), 160)}${person.doing ? ` Currently: ${fit(end3(person.doing), 160)}` : ""}${person.voice ? ` Voice: ${fit(end3(person.voice), 200)}` : ""}`);
+    const cast2 = present.slice(0, 4);
+    parts.push([
+      "People here and what drives them. Each has a distinct voice. Sample lines are for tone only.",
+      ...cast2.map((p) => `- ${p.name}${p.role ? ` (${fit(p.role, 60)})` : ""}: wants ${end3(fit(p.wants || "nothing stated yet", 120))}${p.voice ? ` Voice: ${end3(fit(p.voice, 160))}` : ""}`)
+    ]);
     if (!guided) {
-      for (const person of present.slice(0, 4))
-        if (person.drift && (m.reply === undefined || person.driftAt === undefined || m.reply - person.driftAt <= DRIFT_SHOW))
-          people.push(`${person.name} has been slipping. Bring them back: ${end3(person.drift)}`);
+      for (const p of cast2)
+        if (p.drift && (m.reply === undefined || p.driftAt === undefined || m.reply - p.driftAt <= DRIFT_SHOW))
+          parts.push([`${p.name} has been slipping. Bring them back: ${end3(p.drift)}`]);
     }
-    parts.push(people);
+    for (const p of cast2)
+      if (p.hint)
+        parts.push([`${p.name} \u2014 ${end3(fit(p.hint, 200))}`]);
   }
-  const told = guided ? [] : (notebook.covers ?? []).filter((c) => c.by === "player" && c.status !== "exposed" && c.told.some((id) => present.some((p) => p.id === id))).slice(0, 2);
-  if (told.length)
-    parts.push(told.map((c) => {
+  const told2 = guided ? [] : (notebook.covers ?? []).filter((c) => c.by === "player" && c.status !== "exposed" && c.told.some((id2) => present.some((p) => p.id === id2))).slice(0, 2);
+  if (told2.length)
+    parts.push(told2.map((c) => {
       const heard = notebook.people.filter((p) => c.told.includes(p.id) && present.includes(p)).map((p) => p.name).join(" and ");
       const bare = (t) => t.trim().replace(/[.!?]+$/, "");
-      return `The player character told ${heard}: "${fit(bare(c.said), 240)}"${c.hides ? `, to cover ${fit(bare(c.hides), 160)}` : ""}. They remember it${c.status === "strained" ? " and are starting to doubt it" : ""}; details should stay consistent with it.`;
+      return `The player character told ${heard}: "${fit(bare(c.said), 240)}". They remember it${c.status === "strained" ? " and are starting to doubt it" : ""}; details should stay consistent with it.`;
     }));
   const known = notebook.story.cameOut.slice(-3).map((r) => fit(end3(r.text), 260));
   if (known.length)
@@ -2261,15 +2293,18 @@ function lightNote(input) {
       "Named in the chat but not in the scene. Unless the latest messages already show them here, a name being said does not bring anyone in: they carry on with their own day elsewhere, until the player goes to them or they have a reason of their own to come.",
       ...named.map((person) => `- ${person.name}: ${end3(fit(person.doing || `wants ${person.wants || "something of their own"}`, 160))}`)
     ]);
+  for (const p of present.slice(0, 4))
+    if (p.doing)
+      parts.push([`${p.name} now: ${end3(fit(p.doing, 150))}`]);
   const voiced = guided ? [] : present.filter((p) => p.voice).slice(0, 4);
   if (voiced.length >= 2)
     parts.push([`Before writing lines for ${voiced.map((p) => p.name).join(", ").replace(/, ([^,]*)$/, " and $1")}, check each sounds like their own voice above and not like the others, and that each still shows more than their one most obvious trait.`]);
-  while (parts.length > 1 && parts.flat().join(`
+  while (parts.length > (present.length ? 2 : 1) && parts.flat().join(`
 `).length > ROOM)
     parts.pop();
-  const sheets = present.filter((p) => p.sheet || p.own).slice(0, 3).map((p) => `${p.name}: ${`${p.own ? ` ${end3(p.own)}` : ""}${p.sheet ? ` ${end3(p.sheet)}` : ""}`.trim().slice(0, 2600)}`);
+  const sheets = present.filter((p) => p.sheet || p.own).slice(0, 3).map((p) => `${p.name}: ${[p.own, fit(p.sheet, SHEET_SHORT)].filter(Boolean).map(end3).join(" ")}`);
   const cast = sheets.length ? `
-Who they are, in full (play them true to this, and let it show in what they do, not in explanations):
+Character details to show through behavior:
 ${sheets.join(`
 `)}` : "";
   return `${parts.flat().join(`
@@ -2287,16 +2322,16 @@ function leadOf(notebook, now, state) {
   const { thread, step } = found;
   const quietTime = pace === "quiet" || pace === "auto" && (notebook.rhythm === "aftermath" || notebook.rhythm === "peak");
   const watching = state.open !== undefined;
-  const here = !step.with?.length || !state.present || step.with.every((id) => state.present.includes(id));
+  const here = !step.with?.length || !state.present || step.with.every((id2) => state.present.includes(id2));
   const open = (state.open ?? []).includes(step.id) && here;
   const waited = overdue(notebook, thread, now);
   const shut = (state.blocked ?? []).includes(step.id);
   const urgent = thread.speed === "urgent";
   const holding = shut || !!state.scene || quietTime && !urgent && !(pace === "auto" && waited >= HOLD_LIMIT);
   const threshold = Math.max(3, Math.round((m.waits?.[thread.speed] ?? 15) / 2));
-  const moment = !watching || urgent || !!step.now || open;
-  const late = watching && !holding && !moment && waited >= threshold;
-  const waiting = watching && !holding && !moment && !late;
+  const moment2 = !watching || urgent || !!step.now || open;
+  const late = watching && !holding && !moment2 && waited >= threshold;
+  const waiting = watching && !holding && !moment2 && !late;
   return { thread, step, waited, shut, holding, late, waiting, urgent, open, watching };
 }
 var leadComing = (lead) => !!lead && !lead.holding && !lead.waiting;
@@ -2304,14 +2339,14 @@ function buildNote(input) {
   if (input.light)
     return lightNote(input);
   const { notebook, pace, now } = input, lines = [], vital = new Set;
-  const must = (text) => {
-    vital.add(text);
-    lines.push(text);
+  const must = (text2) => {
+    vital.add(text2);
+    lines.push(text2);
   };
   const present = presentPeople(notebook, input.narrated ?? input.recent, input.trackerPresent);
   const quietTime = pace === "quiet" || pace === "auto" && (notebook.rhythm === "aftermath" || notebook.rhythm === "peak");
   must("Grimoire: my private notes for this story. Never mention, quote, or explain them.");
-  const about = (t) => t.hint || (notebook.mystery?.status === "open" ? t.title : t.why);
+  const about = (t) => t.hint || t.title;
   lines.push(`${input.clockMayLag ? "Story time at the last check-up" : "Story time"}: ${describeClock(input.clock)}.${input.clockMayLag ? " Time may have moved on since; the chat decides what time it is now." : ""}${input.skipHours ? ` About ${describeDuration(input.skipHours)} have passed since the last message: open with that gap and what changed during it.` : ""}`);
   if (input.layout)
     lines.push(input.layout);
@@ -2356,12 +2391,12 @@ function buildNote(input) {
     for (const seed of seeds.ready.filter((s) => s.pays === "turn").slice(0, 2))
       lines.push(`- ${callback(seed)}`);
   }
-  const asked = guided ? undefined : input.push;
-  const due = quiet || asked ? [] : dueThreads(notebook, now).filter((d) => !held.has(d.thread.id));
-  if (asked) {
-    for (const line of pushLines(asked))
+  const asked2 = guided ? undefined : input.push;
+  const due = quiet || asked2 ? [] : dueThreads(notebook, now).filter((d) => !held.has(d.thread.id));
+  if (asked2) {
+    for (const line of pushLines(asked2))
       must(line);
-    if (!asked.look) {
+    if (!asked2.look) {
       const ready = dueThreads(notebook, now).filter((d) => !held.has(d.thread.id));
       const mainThread = notebook.threads.find((t) => t.id === notebook.arc.main && t.status === "open" && !held.has(t.id));
       const next = ready.find((d) => d.thread.id === mainThread?.id) ?? (mainThread && mainThread.steps.find((st) => st.status === "waiting") ? { thread: mainThread, step: mainThread.steps.find((st) => st.status === "waiting") } : undefined) ?? ready[0];
@@ -2372,10 +2407,10 @@ function buildNote(input) {
         must("- Someone with a reason of their own brings them something to act on, grown from what has already happened: a person who wants something, or a detail mentioned earlier coming back. Nothing from nowhere.");
     }
   }
-  const leadInfo = asked ? null : leadOf(notebook, now, { pace, held: input.held, blocked: input.blocked, open: input.open, present: present.map((p) => p.id), quiet, scene: !!(input.goon && input.scene) });
+  const leadInfo = asked2 ? null : leadOf(notebook, now, { pace, held: input.held, blocked: input.blocked, open: input.open, present: present.map((p) => p.id), quiet, scene: !!(input.goon && input.scene) });
   const lead = leadInfo ? { thread: leadInfo.thread, step: leadInfo.step } : undefined;
   const watching = input.open !== undefined;
-  const here = (step) => !step.with?.length || step.with.every((id) => present.some((p) => p.id === id));
+  const here = (step) => !step.with?.length || step.with.every((id2) => present.some((p) => p.id === id2));
   const isOpen = (step) => (input.open ?? []).includes(step.id) && here(step);
   const passed = (step) => (input.missed ?? []).includes(step.id);
   if (lead && leadInfo) {
@@ -2385,13 +2420,16 @@ function buildNote(input) {
     const tied = notebook.people.filter((p) => p.status === "active" && lead.thread.people.includes(p.id)).map((p) => p.name).slice(0, 3);
     const where = urgent || input.size === "close" ? ", or it happens where they are" : ", with a reason to go where it is happening; it only comes to where they are if there is no other way";
     const sceneHold = holding && !!(input.goon && input.scene);
-    if (waiting || sceneHold) {
+    if (waiting || holding) {
       must("What I am holding for its moment:");
-      must(`- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} I hold this until ${sceneHold ? "the intimate scene is over" : lead.step.opening ? end3(fit(lead.step.opening, 240)).replace(/[.!?]$/, "") : "the scene gives it a natural way in"}. I do not force it in before then; when the scene gives that moment, I take it. Why it matters: ${fit(about(lead.thread), 200)}`);
+      if (holding && !sceneHold)
+        must(`- ${lead.thread.title}: I bring it in ${when}. I let the present scene continue.`);
+      else
+        must(`- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} I hold this until ${sceneHold ? "the intimate scene is over" : lead.step.opening ? end3(fit(lead.step.opening, 240)).replace(/[.!?]$/, "") : "the scene gives it a natural way in"}. I do not force it in before then; when the scene gives that moment, I take it. Why it matters: ${fit(about(lead.thread), 200)}`);
     } else {
       must("What I bring in now:");
       const catchLine = lead.step.cost ? ` It comes with a catch: ${end3(fit(lead.step.cost, 240))}` : "";
-      const staged = !holding && input.staged?.step === lead.step.id ? input.staged.look : undefined;
+      const staged = input.staged?.step === lead.step.id ? input.staged.look : undefined;
       if (staged)
         must(`- ${lead.thread.title}. My plan for this reply: ${end3(staged.move)}${staged.cause ? ` It grows out of this: ${end3(staged.cause)}` : ""}${catchLine} It ends with this in front of the player: ${end3(staged.hands).replace(/[.!?]$/, "")}, and I stop there: what they do with it is theirs. Whatever the player just did happens first; if it makes this impossible where they are, it reaches them another believable way. Why it matters: ${fit(about(lead.thread), 200)}`);
       else
@@ -2400,7 +2438,7 @@ function buildNote(input) {
         must("- Its moment came in the last reply and passed. I take it this time.");
       if (!staged)
         must("- It lands as something the player can act on (a thing in their hands, an offer, a question put to them, someone waiting on their answer), and I stop there: what they do with it is theirs.");
-      if (!watching && waited >= BRING_AFTER && !holding)
+      if (!watching && waited >= BRING_AFTER)
         must(`- If it has not reached the player yet, I bring it to them: someone tied to it seeks them out${tied.length ? ` (${tied.join(", ")})` : ""} or word reaches them${where}. They still choose what to do.`);
     }
   }
@@ -2417,11 +2455,11 @@ function buildNote(input) {
       must(`- ${thread.title}: ${fit(step.sign || step.text, 320)} (${when}).${step.cost ? ` It comes with a catch: ${end3(fit(step.cost, 200))}` : ""} Why it matters: ${fit(about(thread), 200)}${tie ? ` ${callback(tie)}` : ""}`);
     }
   }
-  const around = quiet || input.goon && input.scene ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !asked, mystery: notebook.mystery?.status === "open" });
+  const around = quiet || input.goon && input.scene ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !asked2 && !input.noNewHappening && pace !== "quiet", mystery: notebook.mystery?.status === "open" });
   for (const line of around)
     must(line);
   const shown = new Set(developments.map((d) => d.thread.id));
-  const nearby = quiet || asked ? [] : notebook.threads.filter((t) => t.status === "open" && !shown.has(t.id) && !held.has(t.id) && t.people.some((p) => present.some((person) => person.id === p))).slice(0, 3 - developments.length);
+  const nearby = quiet || asked2 ? [] : notebook.threads.filter((t) => t.status === "open" && !shown.has(t.id) && !held.has(t.id) && t.people.some((p) => present.some((person) => person.id === p))).slice(0, 3 - developments.length);
   if (nearby.length) {
     lines.push("Open threads near this scene, which I keep in mind (nothing is due from them):");
     for (const thread of nearby)
@@ -2442,7 +2480,7 @@ function buildNote(input) {
     lines.push(`A quiet stretch is a good time for this, if it fits. ${callback(loose)}`);
   if (seeds.plant)
     lines.push(`A small detail I mention in passing, without drawing attention to it: ${end3(seeds.plant.detail)}`);
-  const heavy = !!asked || developments.length > 0 || around.length > 0 || mystery.vital.some((l) => l.startsWith("A clue is within reach") || l.startsWith("The mystery has been quiet"));
+  const heavy = !!asked2 || developments.length > 0 || around.length > 0 || mystery.vital.some((l) => l.startsWith("A clue is within reach") || l.startsWith("The mystery has been quiet"));
   if (!heavy && !guided && present.length) {
     const reply = m.reply;
     for (const person of present.slice(0, 4))
@@ -2473,11 +2511,11 @@ function buildNote(input) {
   const back = !newcomer && roomForFaces ? input.away?.find((p) => !named.includes(p)) : undefined;
   if (back && lines.length < 16)
     lines.push(`Someone the player hasn't seen in a while could cross their path again, if it fits naturally (a run-in, a message, a visit), for reasons of their own: ${back.name}${back.role ? `, ${back.role}` : ""}. Wants ${back.wants || "something of their own"}.`);
-  const told = guided ? [] : (notebook.covers ?? []).filter((c) => c.by === "player" && c.status !== "exposed" && c.told.some((id) => present.some((p) => p.id === id))).slice(0, 2);
-  for (const c of told) {
+  const told2 = guided ? [] : (notebook.covers ?? []).filter((c) => c.by === "player" && c.status !== "exposed" && c.told.some((id2) => present.some((p) => p.id === id2))).slice(0, 2);
+  for (const c of told2) {
     const heard = notebook.people.filter((p) => c.told.includes(p.id) && present.includes(p)).map((p) => p.name).join(" and ");
     const bare = (t) => t.trim().replace(/[.!?]+$/, "");
-    lines.push(`The player character told ${heard}: "${bare(c.said)}"${c.hides ? `, to cover ${bare(c.hides)}` : ""}. They remember it${c.status === "strained" ? " and are starting to doubt it" : ""}; it can come up, and details should stay consistent with it.`);
+    lines.push(`The player character told ${heard}: "${bare(c.said)}". They remember it${c.status === "strained" ? " and are starting to doubt it" : ""}; it can come up, and details should stay consistent with it.`);
   }
   const sheets = present.filter((p) => p.sheet || p.own).slice(0, heavy ? 2 : 3).map((p) => {
     const whole = `${p.own ? ` ${end3(p.own)}` : ""}${p.sheet ? ` ${end3(p.sheet)}` : ""}`.trim();
@@ -2558,8 +2596,8 @@ function stockProblems(previous, revised, prefs) {
   return problems;
 }
 function voiceRate(log) {
-  const asked = log.filter((r) => r.ok && typeof r.answers.voice_1 === "number").slice(-12);
-  return asked.length >= 3 ? { asked: asked.length, landed: asked.filter((r) => r.answers.voice_1 >= 0.7).length } : null;
+  const asked2 = log.filter((r) => r.ok && typeof r.answers.voice_1 === "number").slice(-12);
+  return asked2.length >= 3 ? { asked: asked2.length, landed: asked2.filter((r) => r.answers.voice_1 >= 0.7).length } : null;
 }
 function stagedRate(log) {
   const byReply = new Map;
@@ -2584,19 +2622,19 @@ function followRate(log) {
     if (r.quiet)
       byReply.delete(r.reply);
   const kept = [...byReply.values()].sort((a, b) => a.reply - b.reply);
-  const asked = [];
+  const asked2 = [];
   kept.forEach((r, i) => {
     if (r.steps) {
-      const prev = kept[i - 1], offered = (prev?.open ?? []).filter((id) => r.steps.includes(id));
+      const prev = kept[i - 1], offered = (prev?.open ?? []).filter((id2) => r.steps.includes(id2));
       if (offered.length)
-        asked.push(offered.some((id) => happened(r.answers[`due_${r.steps.indexOf(id) + 1}`])));
+        asked2.push(offered.some((id2) => happened(r.answers[`due_${r.steps.indexOf(id2) + 1}`])));
       return;
     }
     const dues = Object.entries(r.answers).filter(([k]) => /^due_/.test(k) && !(typeof r.answers[k.replace("due_", "reach_")] === "number" && r.answers[k.replace("due_", "reach_")] <= 0.3)).map(([, v]) => v);
     if (dues.length)
-      asked.push(dues.some(happened));
+      asked2.push(dues.some(happened));
   });
-  const recent = asked.slice(-12);
+  const recent = asked2.slice(-12);
   return recent.length >= 4 ? { offered: recent.length, used: recent.filter(Boolean).length } : null;
 }
 
@@ -2637,14 +2675,14 @@ function whereabouts(buildings, location, last) {
 function layoutLine(at, room = 460) {
   const { building, floor, room: here } = at;
   const lead = here && floor ? `The player is in the ${here.name.toLowerCase()} (${floor.name.toLowerCase()})${here.near.length ? `, next to ${here.near.join(", ")}` : ""}.` : "";
-  let text = `Where things are in ${building.name}, to keep the rooms consistent (background only; never list or describe the layout unless the scene calls for it): ${lead}`;
+  let text2 = `Where things are in ${building.name}, to keep the rooms consistent (background only; never list or describe the layout unless the scene calls for it): ${lead}`;
   for (const f of building.floors) {
     const part = ` ${f.name}: ${f.rooms.map((r) => r.name).join(", ")}.`;
-    if (text.length + part.length > room)
+    if (text2.length + part.length > room)
       break;
-    text += part;
+    text2 += part;
   }
-  return text.replace(/:\s+ /, ": ").trim();
+  return text2.replace(/:\s+ /, ": ").trim();
 }
 
 // src/tidy.ts
@@ -2672,11 +2710,11 @@ function slug3(value) {
 function ids(items, prefix) {
   const seen = new Set;
   return items.map((item, i) => {
-    let id = item.id || `${prefix}-${i + 1}`, n = 2;
-    while (seen.has(id))
-      id = `${(item.id || prefix).slice(0, 37)}-${n++}`;
-    seen.add(id);
-    return id === item.id ? item : { ...item, id };
+    let id2 = item.id || `${prefix}-${i + 1}`, n = 2;
+    while (seen.has(id2))
+      id2 = `${(item.id || prefix).slice(0, 37)}-${n++}`;
+    seen.add(id2);
+    return id2 === item.id ? item : { ...item, id: id2 };
   });
 }
 function pick(value, options, synonyms, fallback) {
@@ -2692,7 +2730,7 @@ function cap(items, max, score) {
   return items.filter((_, i) => keep.has(i));
 }
 var truthy2 = (v) => v === true || /^(true|yes|1)$/i.test(String(v ?? ""));
-var human = (id) => id ? id.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase()) : "";
+var human = (id2) => id2 ? id2.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase()) : "";
 var DEFAULT_AFTER = { urgent: 2, steady: 24, slow: 72 };
 var SPEED = { fast: "urgent", immediate: "urgent", high: "urgent", quick: "urgent", medium: "steady", normal: "steady", moderate: "steady", "slow-burn": "slow", slowburn: "slow", low: "slow", gradual: "slow" };
 var STEP = { done: "shown", happened: "shown", complete: "shown", completed: "shown", seen: "shown", revealed: "shown", hidden: "offscreen", background: "offscreen", "off-screen": "offscreen", dropped: "skipped", cancelled: "skipped", canceled: "skipped", pending: "waiting", planned: "waiting", upcoming: "waiting", due: "waiting" };
@@ -2703,19 +2741,19 @@ var RHYTHM2 = { climax: "peak", building: "rising", tense: "rising", cooldown: "
 function tidyNotebook(value, previous) {
   const input = record5(value), story = record5(input.story);
   let people = ids(array3(input.people).map((raw) => {
-    const p = record5(raw), name = plain3(p.name, 80) || human(slug3(p.id)), id = slug3(p.id) || slug3(name);
+    const p = record5(raw), name = plain3(p.name, 80) || human(slug3(p.id)), id2 = slug3(p.id) || slug3(name);
     return {
-      id,
+      id: id2,
       name,
-      aliases: [...new Set(array3(p.aliases).map((a) => plain3(a, 80)).filter(Boolean))].slice(0, 8),
+      aliases: [...new Set(array3(p.aliases).map((a2) => plain3(a2, 80)).filter(Boolean))].slice(0, 8),
       role: plain3(p.role, LIMITS.short),
       wants: plain3(p.wants),
       doing: plain3(p.doing),
       hint: plain3(p.hint),
-      voice: plain3(p.voice, 300) || (previous?.people.find((x) => x.id === id)?.voice ?? ""),
-      depth: plain3(p.depth, 400) || (previous?.people.find((x) => x.id === id)?.depth ?? ""),
-      sheet: plain3(p.sheet, LIMITS.sheet) || (previous?.people.find((x) => x.id === id)?.sheet ?? ""),
-      own: plain3(p.own, LIMITS.own) || (previous?.people.find((x) => x.id === id)?.own ?? ""),
+      voice: plain3(p.voice, 300) || (previous?.people.find((x) => x.id === id2)?.voice ?? ""),
+      depth: plain3(p.depth, 400) || (previous?.people.find((x) => x.id === id2)?.depth ?? ""),
+      sheet: plain3(p.sheet, LIMITS.sheet) || (previous?.people.find((x) => x.id === id2)?.sheet ?? ""),
+      own: plain3(p.own, LIMITS.own) || (previous?.people.find((x) => x.id === id2)?.own ?? ""),
       ...plain3(p.drift, 300) ? { drift: plain3(p.drift, 300) } : {},
       met: truthy2(p.met),
       status: pick(p.status, ["active", "gone"], PERSON, "active")
@@ -2728,7 +2766,7 @@ function tidyNotebook(value, previous) {
   }
   const earlier = new Set(previous?.people.map((p) => p.id));
   people = cap(people, LIMITS.people, (p) => (earlier.has(p.id) ? 4 : 0) + (p.met ? 2 : 0) + (p.status === "active" ? 1 : 0));
-  const sheeted = people.filter((p) => p.sheet).sort((a, b) => Number(!!b.own) - Number(!!a.own) || Number(!!previous?.people.find((x) => x.id === b.id)?.sheet) - Number(!!previous?.people.find((x) => x.id === a.id)?.sheet) || Number(b.met) - Number(a.met));
+  const sheeted = people.filter((p) => p.sheet).sort((a2, b) => Number(!!b.own) - Number(!!a2.own) || Number(!!previous?.people.find((x) => x.id === b.id)?.sheet) - Number(!!previous?.people.find((x) => x.id === a2.id)?.sheet) || Number(b.met) - Number(a2.met));
   for (const p of sheeted.slice(LIMITS.sheets))
     p.sheet = "";
   const who = new Map;
@@ -2746,16 +2784,16 @@ function tidyNotebook(value, previous) {
     return Math.max(hours, 0);
   };
   let threads = ids(array3(input.threads).map((raw) => {
-    const t = record5(raw), id = slug3(t.id) || slug3(t.title), speed = pick(t.speed, ["urgent", "steady", "slow"], SPEED, "steady");
+    const t = record5(raw), id2 = slug3(t.id) || slug3(t.title), speed = pick(t.speed, ["urgent", "steady", "slow"], SPEED, "steady");
     const status = pick(t.status, ["open", "paused", "closed"], THREAD, "open");
     const steps = ids(array3(t.steps).map((rawStep) => {
       const s = record5(rawStep), hours = typeof s.afterHours === "number" ? s.afterHours : parseFloat(String(s.afterHours ?? ""));
-      const text = plain3(s.text) || plain3(s.sign);
+      const text2 = plain3(s.text) || plain3(s.sign);
       const opening = plain3(s.opening, 240), cost = plain3(s.cost, 300);
       const needs = [...new Set(array3(s.with).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 4);
       return {
-        id: slug3(s.id) || slug3(text).slice(0, 30),
-        text,
+        id: slug3(s.id) || slug3(text2).slice(0, 30),
+        text: text2,
         sign: plain3(s.sign),
         afterHours: waitHours(hours, speed),
         status: pick(s.status, ["waiting", "shown", "offscreen", "skipped"], STEP, "waiting"),
@@ -2765,8 +2803,8 @@ function tidyNotebook(value, previous) {
       };
     }).filter((s) => s.text), "step");
     return {
-      id,
-      title: plain3(t.title, LIMITS.short) || human(id),
+      id: id2,
+      title: plain3(t.title, LIMITS.short) || human(id2),
       speed,
       why: plain3(t.why),
       hint: plain3(t.hint),
@@ -2777,10 +2815,10 @@ function tidyNotebook(value, previous) {
       ifIgnored: plain3(t.ifIgnored),
       steps,
       ...array3(t.stakes).map((q) => plain3(q, 300)).filter(Boolean).length ? { stakes: array3(t.stakes).map((q) => plain3(q, 300)).filter(Boolean).slice(0, 2) } : {},
-      ...t.alone && typeof t.alone === "object" && !Array.isArray(t.alone) ? { alone: ((a) => ({ lean: /threat|danger|enemy|hostile|bad/i.test(plain3(a.lean, 30)) ? "threat" : "ordinary", good: plain3(a.good, 400), mixed: plain3(a.mixed ?? a.between, 400), bad: plain3(a.bad, 400) }))(record5(t.alone)) } : {},
+      ...t.alone && typeof t.alone === "object" && !Array.isArray(t.alone) ? { alone: ((a2) => ({ lean: /threat|danger|enemy|hostile|bad/i.test(plain3(a2.lean, 30)) ? "threat" : "ordinary", good: plain3(a2.good, 400), mixed: plain3(a2.mixed ?? a2.between, 400), bad: plain3(a2.bad, 400) }))(record5(t.alone)) } : {},
       ...truthy2(t.involved) ? { involved: true } : {},
-      ...status === "closed" ? { outcome: pick(t.outcome, ["won", "lost", "faded"], { win: "won", success: "won", resolved: "won", fail: "lost", failed: "lost", loss: "lost", abandoned: "faded", dropped: "faded", ignored: "faded" }, previous?.threads.find((o) => o.id === id)?.outcome ?? "faded") } : {},
-      ...plain3(t.scar, LIMITS.short) || previous?.threads.find((o) => o.id === id)?.scar ? { scar: plain3(t.scar, LIMITS.short) || previous.threads.find((o) => o.id === id).scar } : {}
+      ...status === "closed" ? { outcome: pick(t.outcome, ["won", "lost", "faded"], { win: "won", success: "won", resolved: "won", fail: "lost", failed: "lost", loss: "lost", abandoned: "faded", dropped: "faded", ignored: "faded" }, previous?.threads.find((o) => o.id === id2)?.outcome ?? "faded") } : {},
+      ...plain3(t.scar, LIMITS.short) || previous?.threads.find((o) => o.id === id2)?.scar ? { scar: plain3(t.scar, LIMITS.short) || previous.threads.find((o) => o.id === id2).scar } : {}
     };
   }).filter((t) => t.title), "thread");
   if (previous) {
@@ -2805,14 +2843,14 @@ function tidyNotebook(value, previous) {
   for (const t of threads) {
     const kept = new Set(previous?.threads.find((o) => o.id === t.id)?.steps.map((s) => s.id));
     t.steps = cap(t.steps, LIMITS.steps, (s) => (kept.has(s.id) ? 4 : 0) + (s.status !== "waiting" ? 2 : 0));
-    t.people = t.people.filter((id) => people.some((p) => p.id === id));
+    t.people = t.people.filter((id2) => people.some((p) => p.id === id2));
   }
   const threadIds = new Set(threads.map((t) => t.id)), byTitle = new Map(threads.map((t) => [slug3(t.title), t.id]));
   let beats = ids(array3(input.beats).map((raw) => {
-    const b = record5(raw), text = plain3(b.text), thread = slug3(b.thread);
+    const b = record5(raw), text2 = plain3(b.text), thread = slug3(b.thread);
     return {
-      id: slug3(b.id) || slug3(text).slice(0, 30),
-      text,
+      id: slug3(b.id) || slug3(text2).slice(0, 30),
+      text: text2,
       purpose: plain3(b.purpose),
       conditions: plain3(b.conditions),
       thread: threadIds.has(thread) ? thread : byTitle.get(thread) ?? "",
@@ -2831,7 +2869,7 @@ function tidyNotebook(value, previous) {
         next.status = "happened";
     }
   const retire = (items, done, keep) => {
-    const finished = items.filter(done), drop = new Set(finished.slice(0, Math.max(0, finished.length - keep)));
+    const finished2 = items.filter(done), drop = new Set(finished2.slice(0, Math.max(0, finished2.length - keep)));
     return items.filter((x) => !drop.has(x));
   };
   beats = retire(beats, (b) => b.status !== "possible", 6);
@@ -2862,47 +2900,47 @@ function tidyNotebook(value, previous) {
     const w = slug3(v);
     return ["player", "user", "you", "pc", "player-character", "protagonist"].includes(w) ? "player" : who.get(w) ?? "";
   };
-  let covers = ids(array3(input.covers).map((raw) => {
-    const c = record5(raw), said = plain3(c.said, LIMITS.short) || plain3(c.lie, LIMITS.short) || plain3(c.text, LIMITS.short);
+  let covers2 = ids(array3(input.covers).map((raw) => {
+    const c2 = record5(raw), said = plain3(c2.said, LIMITS.short) || plain3(c2.lie, LIMITS.short) || plain3(c2.text, LIMITS.short);
     return {
-      id: slug3(c.id) || slug3(said).slice(0, 30),
-      by: teller(c.by),
-      told: [...new Set(array3(c.told).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 8),
+      id: slug3(c2.id) || slug3(said).slice(0, 30),
+      by: teller(c2.by),
+      told: [...new Set(array3(c2.told).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 8),
       said,
-      hides: plain3(c.hides, LIMITS.short) || plain3(c.truth, LIMITS.short),
-      status: pick(c.status, ["holding", "strained", "exposed"], { active: "holding", intact: "holding", believed: "holding", open: "holding", doubted: "strained", suspected: "strained", cracking: "strained", shaky: "strained", revealed: "exposed", discovered: "exposed", "found-out": "exposed", blown: "exposed", caught: "exposed", broken: "exposed", closed: "exposed" }, "holding")
+      hides: plain3(c2.hides, LIMITS.short) || plain3(c2.truth, LIMITS.short),
+      status: pick(c2.status, ["holding", "strained", "exposed"], { active: "holding", intact: "holding", believed: "holding", open: "holding", doubted: "strained", suspected: "strained", cracking: "strained", shaky: "strained", revealed: "exposed", discovered: "exposed", "found-out": "exposed", blown: "exposed", caught: "exposed", broken: "exposed", closed: "exposed" }, "holding")
     };
-  }).filter((c) => c.said && c.by), "lie");
+  }).filter((c2) => c2.said && c2.by), "lie");
   if (previous)
     for (const old of previous.covers ?? []) {
-      const next = covers.find((c) => c.id === old.id);
+      const next = covers2.find((c2) => c2.id === old.id);
       if (!next)
-        covers.push(structuredClone(old));
+        covers2.push(structuredClone(old));
       else if (old.status === "exposed")
         next.status = "exposed";
     }
-  const sameName = (a, b) => {
+  const sameName = (a2, b) => {
     const k = (x) => x.toLowerCase().replace(/&/g, " and ").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-    return k(a) === k(b);
+    return k(a2) === k(b);
   };
   const str = (v, n) => plain3(v, n);
   const roomOf = (raw) => {
     const r = record5(raw);
-    return typeof raw === "string" ? { name: plain3(raw, 60), aliases: [], near: [] } : { name: str(r.name, 60), aliases: array3(r.aliases).map((a) => str(a, 60)).filter(Boolean).slice(0, 6), near: array3(r.near ?? r.next ?? r.adjacent).map((a) => str(a, 60)).filter(Boolean).slice(0, 6) };
+    return typeof raw === "string" ? { name: plain3(raw, 60), aliases: [], near: [] } : { name: str(r.name, 60), aliases: array3(r.aliases).map((a2) => str(a2, 60)).filter(Boolean).slice(0, 6), near: array3(r.near ?? r.next ?? r.adjacent).map((a2) => str(a2, 60)).filter(Boolean).slice(0, 6) };
   };
   let buildings = ids(array3(input.buildings).map((raw) => {
     const b = record5(raw), name = str(b.name, 80);
     return {
       id: slug3(b.id) || slug3(name).slice(0, 30),
       name,
-      aliases: array3(b.aliases).map((a) => str(a, 60)).filter(Boolean).slice(0, 6),
+      aliases: array3(b.aliases).map((a2) => str(a2, 60)).filter(Boolean).slice(0, 6),
       floors: array3(b.floors).map((f) => {
         const fl = record5(f);
         return { name: str(fl.name ?? fl.level, 40), rooms: array3(fl.rooms).map(roomOf).filter((r) => r.name).slice(0, LIMITS.rooms) };
       }).filter((f) => f.name && f.rooms.length).reduce((out, f) => {
-        const same = out.find((o) => sameName(o.name, f.name));
-        if (same)
-          same.rooms.push(...f.rooms.filter((r) => !same.rooms.some((x) => sameName(x.name, r.name))));
+        const same2 = out.find((o) => sameName(o.name, f.name));
+        if (same2)
+          same2.rooms.push(...f.rooms.filter((r) => !same2.rooms.some((x) => sameName(x.name, r.name))));
         else
           out.push(f);
         return out;
@@ -2930,7 +2968,7 @@ function tidyNotebook(value, previous) {
       next.floors = next.floors.slice(0, LIMITS.floors);
     }
   buildings = cap(buildings, LIMITS.buildings, (b) => previous?.buildings?.some((o) => o.id === b.id) ? 1 : 0);
-  covers = cap(covers, LIMITS.covers, (c) => (previous?.covers?.some((o) => o.id === c.id) ? 4 : 0) + (c.status === "exposed" ? 0 : 2));
+  covers2 = cap(covers2, LIMITS.covers, (c2) => (previous?.covers?.some((o) => o.id === c2.id) ? 4 : 0) + (c2.status === "exposed" ? 0 : 2));
   const a = record5(input.arc), shapeWord = typeof a.shape === "string" ? a.shape.toLowerCase().replace(/[^a-z]/g, "") : "";
   const shape = shapeWord.startsWith("kish") ? "kishotenketsu" : shapeWord === "conflict" ? "conflict" : previous?.arc.shape ?? "conflict";
   const stageWord = typeof a.stage === "string" ? a.stage.toLowerCase().normalize("NFKD").replace(/[^a-z]/g, "") : "";
@@ -2946,7 +2984,7 @@ function tidyNotebook(value, previous) {
   }
   const c = record5(input.clock), day = Math.round(Number(c.day)), hour = Number(c.hour), label = plain3(c.label, LIMITS.short);
   const given = c.hour !== null && c.hour !== undefined && c.hour !== "" && Number.isFinite(hour) && hour >= 0 && hour < 24 ? hour : null;
-  const clock = { day: Number.isFinite(day) && day >= 0 && day <= 1e7 ? day : previous?.clock.day ?? 1, hour: given ?? readTime(label)?.hour ?? null, label };
+  const clock2 = { day: Number.isFinite(day) && day >= 0 && day <= 1e7 ? day : previous?.clock.day ?? 1, hour: given ?? readTime(label)?.hour ?? null, label };
   const question = plain3(story.question) || plain3(story.direction) || plain3(story.stakes) || previous?.story.question || "";
   const cameOut = [];
   for (const item of array3(story.cameOut)) {
@@ -2955,7 +2993,7 @@ function tidyNotebook(value, previous) {
       cameOut.push({ text: t });
   }
   const hiddenTruth = array3(story.hiddenTruth).map((x) => plain3(x)).filter((t) => t && !cameOut.some((r) => r.text.toLowerCase() === t.toLowerCase())).slice(0, LIMITS.truths);
-  const threadNames = new Map([...threadIds].map((id) => [id, id]).concat([...byTitle]));
+  const threadNames = new Map([...threadIds].map((id2) => [id2, id2]).concat([...byTitle]));
   const mystery = tidyMystery(input.mystery, who, threadNames, previous?.mystery);
   const happenings = tidyHappenings(input.happenings, who, threadNames) ?? (previous?.happenings ? structuredClone(previous.happenings) : undefined);
   return {
@@ -2973,10 +3011,10 @@ function tidyNotebook(value, previous) {
     threads,
     beats,
     seeds,
-    covers,
+    covers: covers2,
     buildings,
     events,
-    clock,
+    clock: clock2,
     rhythm: pick(input.rhythm, ["calm", "rising", "peak", "aftermath", "stalled"], RHYTHM2, "calm"),
     summary: plain3(input.summary, LIMITS.short),
     taste: (Array.isArray(input.taste) ? input.taste.map((x) => plain3(x, LIMITS.short)).filter(Boolean) : previous?.taste ?? []).slice(0, 6),
@@ -3020,7 +3058,7 @@ var bad = (message) => {
 };
 function checkPush(previous, revised, value, kind, lenient = false) {
   const input = record6(value), from = record6(input.from);
-  const named = (list, ref) => list.find((x) => x.id === ref) ?? list.find((x) => [x.id, x.title, x.name, ...x.aliases ?? []].some((k) => k && slug3(k) === slug3(ref)));
+  const named = (list2, ref) => list2.find((x) => x.id === ref) ?? list2.find((x) => [x.id, x.title, x.name, ...x.aliases ?? []].some((k) => k && slug3(k) === slug3(ref)));
   const thread = named(revised.threads, typeof input.thread === "string" ? input.thread : "")?.id ?? (typeof input.thread === "string" ? input.thread : "");
   const rawKind = typeof from.kind === "string" ? from.kind.toLowerCase() : "";
   const tie = { kind: TIE_KINDS.includes(rawKind) ? rawKind : rawKind === "cameout" ? "revealed" : rawKind, ref: String(from.ref ?? "") };
@@ -3039,7 +3077,7 @@ function checkPush(previous, revised, value, kind, lenient = false) {
     bad(`"push.from" must point at something already in the notebook before this change (${tie.kind} "${tie.ref}" isn't there). For people, threads, and seeds use their id; for event, truth, and revealed use the index in events, hiddenTruth, or cameOut, counting from 0.`);
   }
   const old = previous.threads.find((t) => t.id === thread);
-  if (!old && kind !== "chapter" && !carrier.people.some((id) => previous.people.some((p) => p.id === id)))
+  if (!old && kind !== "chapter" && !carrier.people.some((id2) => previous.people.some((p) => p.id === id2)))
     bad(`New thread "${thread}" must involve at least one person already in the notebook.`);
   if (kind === "chapter" && revised.arc.stage !== STAGES[revised.arc.shape][0])
     bad(`A new chapter starts at arc.stage "${STAGES[revised.arc.shape][0]}".`);
@@ -3070,11 +3108,11 @@ function secretsLeft(notebook) {
   return notebook.story.hiddenTruth.length > 0 || !!notebook.story.twist || notebook.seeds.some((s) => s.status === "planted" || s.status === "waiting");
 }
 function launchMystery(notebook) {
-  const id = notebook.mystery?.thread;
-  if (!id)
+  const id2 = notebook.mystery?.thread;
+  if (!id2)
     return notebook;
   return { ...notebook, threads: notebook.threads.map((thread) => {
-    if (thread.id !== id)
+    if (thread.id !== id2)
       return thread;
     let first = true;
     return { ...thread, status: "open", speed: thread.speed === "urgent" ? "steady" : thread.speed, steps: thread.steps.map((step) => {
@@ -3135,18 +3173,18 @@ function matcher(key, entry) {
     return null;
   }
 }
-function mentions(entry, text) {
-  if (!text)
+function mentions(entry, text2) {
+  if (!text2)
     return 0;
   let found = 0;
   for (const key of entry.keys) {
     const m = matcher(key, entry);
-    if (m?.test(text))
+    if (m?.test(text2))
       found++;
   }
   return found;
 }
-function pickLore(all, focus, active, room, meaning) {
+function pickLore(all, focus, active2, room, meaning) {
   const used = new Set;
   const rules = [], entries = [];
   let left = room.rules;
@@ -3161,11 +3199,11 @@ function pickLore(all, focus, active, room, meaning) {
   const chapters = new Map;
   if (!meaning)
     for (const chapter of new Set(all.map((e) => e.chapter).filter((c) => c.length >= 4)))
-      chapters.set(chapter, focus.map((text) => word(chapter).test(text) ? 1 : 0));
+      chapters.set(chapter, focus.map((text2) => word(chapter).test(text2) ? 1 : 0));
   const scored = all.filter((e) => !e.constant).map((entry, order) => {
-    let score = active.has(entry.id) ? 1000 : 0;
-    focus.forEach((text, i) => {
-      score += mentions(entry, text) * (focus.length - i);
+    let score = active2.has(entry.id) ? 1000 : 0;
+    focus.forEach((text2, i) => {
+      score += mentions(entry, text2) * (focus.length - i);
     });
     if (meaning)
       score += (meaning.get(entry.id) ?? 0) * 10;
@@ -3194,28 +3232,28 @@ function indexOf(left, room) {
     const key = entry.chapter || entry.title;
     groups.set(key, [...groups.get(key) ?? [], entry]);
   }
-  const line = (name, list, cap) => {
-    if (list.length === 1 && !list[0].chapter)
-      return list[0].title.slice(0, Math.min(90, cap));
-    let text = `${name}: `, shown = 0;
-    for (const e of list) {
-      const part = `${shown ? "; " : ""}${e.section.slice(0, 60)}`, tail = ` (and ${list.length - shown - 1} more)`;
-      if (text.length + part.length + (shown + 1 < list.length ? tail.length : 0) > cap)
+  const line = (name, list2, cap2) => {
+    if (list2.length === 1 && !list2[0].chapter)
+      return list2[0].title.slice(0, Math.min(90, cap2));
+    let text2 = `${name}: `, shown = 0;
+    for (const e of list2) {
+      const part = `${shown ? "; " : ""}${e.section.slice(0, 60)}`, tail = ` (and ${list2.length - shown - 1} more)`;
+      if (text2.length + part.length + (shown + 1 < list2.length ? tail.length : 0) > cap2)
         break;
-      text += part;
+      text2 += part;
       shown++;
     }
-    return shown === list.length ? text : shown ? `${text} (and ${list.length - shown} more)` : `${name} (${list.length} ${list.length === 1 ? "section" : "sections"})`;
+    return shown === list2.length ? text2 : shown ? `${text2} (and ${list2.length - shown} more)` : `${name} (${list2.length} ${list2.length === 1 ? "section" : "sections"})`;
   };
   const all = [...groups];
-  const full = all.map(([name, list]) => line(name, list, 1e4));
+  const full = all.map(([name, list2]) => line(name, list2, 1e4));
   const lines = full.join(`
-`).length <= room ? full : all.map(([name, list]) => line(name, list, Math.max(40, Math.floor(room / all.length) - 1)));
+`).length <= room ? full : all.map(([name, list2]) => line(name, list2, Math.max(40, Math.floor(room / all.length) - 1)));
   const index = [];
   let more = 0, used = 0;
-  all.forEach(([, list], i) => {
+  all.forEach(([, list2], i) => {
     if (used + lines[i].length + 1 > room) {
-      more += list.length;
+      more += list2.length;
       return;
     }
     index.push(lines[i]);
@@ -3246,9 +3284,8 @@ function quickQuestions(notebook, now, scene = "", light = false, happenings) {
     return withHappenings(lightQuestions(notebook, now, scene, !!happenings?.on), notebook, now, happenings);
   return withHappenings(fullQuestions(notebook, now, scene), notebook, now, happenings);
 }
-function fullQuestions(notebook, now, scene) {
-  const questions = {}, marks = {};
-  dueThreads(notebook, now).forEach(({ thread, step }, i) => {
+function stepQuestions(steps, questions, marks) {
+  steps.forEach(({ thread, step }, i) => {
     const key = `due_${i + 1}`;
     questions[key] = {
       type: "noul",
@@ -3267,6 +3304,10 @@ function fullQuestions(notebook, now, scene) {
     };
     marks[`reach_${i + 1}`] = { kind: "reach", thread: thread.id, step: step.id };
   });
+}
+function fullQuestions(notebook, now, scene) {
+  const questions = {}, marks = {};
+  stepQuestions(dueThreads(notebook, now), questions, marks);
   const seeds = seedPlan(notebook, now);
   if (seeds.plant) {
     questions.detail_mentioned = {
@@ -3381,8 +3422,8 @@ var flagged = (notebook, now) => {
 };
 var names2 = (p) => [p.name, ...p.aliases].map((n) => n.trim().toLowerCase()).filter((n) => n.length > 1);
 function voiceQuestion(notebook, now, scene, questions) {
-  const text = scene.toLowerCase(), slipping = flagged(notebook, now);
-  const person = notebook.people.find((p) => p.status === "active" && slipping(p) && names2(p).some((n) => text.includes(n)));
+  const text2 = scene.toLowerCase(), slipping = flagged(notebook, now);
+  const person = notebook.people.find((p) => p.status === "active" && slipping(p) && names2(p).some((n) => text2.includes(n)));
   if (!person)
     return;
   questions.voice_1 = {
@@ -3392,9 +3433,9 @@ function voiceQuestion(notebook, now, scene, questions) {
   };
 }
 function selfQuestions(notebook, now, scene, questions, marks) {
-  const text = scene.toLowerCase(), slipping = flagged(notebook, now);
-  const count = (p) => Math.max(0, ...names2(p).map((n) => text.split(n).length - 1));
-  notebook.people.filter((p) => p.status === "active" && !slipping(p) && (p.voice || p.wants || p.hint)).map((p) => ({ p, n: count(p) })).filter((x) => x.n >= SELVES.mentions).sort((a, b) => b.n - a.n).slice(0, SELVES.max).forEach(({ p }, i) => {
+  const text2 = scene.toLowerCase(), slipping = flagged(notebook, now);
+  const count3 = (p) => Math.max(0, ...names2(p).map((n) => text2.split(n).length - 1));
+  notebook.people.filter((p) => p.status === "active" && !slipping(p) && (p.voice || p.wants || p.hint)).map((p) => ({ p, n: count3(p) })).filter((x) => x.n >= SELVES.mentions).sort((a, b) => b.n - a.n).slice(0, SELVES.max).forEach(({ p }, i) => {
     const key = `self_${i + 1}`;
     const who = [p.voice && `How they sound: ${p.voice}`, p.wants && `What they want: ${p.wants}`, p.hint && `How to play them: ${p.hint}`].filter(Boolean).join(" ");
     questions[key] = {
@@ -3407,7 +3448,7 @@ function selfQuestions(notebook, now, scene, questions, marks) {
 }
 function lightQuestions(notebook, now = 0, scene = "", happenings = false) {
   const questions = {}, marks = {};
-  if (happenings) {
+  if (happenings || activeHappening(notebook) || notebook.happenings?.some((h) => h.status === "grown")) {
     questions.rhythm = { type: "choice", instructions: "Which best describes the scene at the end of the latest reply?", criteria: RHYTHMS };
     questions.intimate = {
       type: "noul",
@@ -3416,15 +3457,7 @@ function lightQuestions(notebook, now = 0, scene = "", happenings = false) {
     };
   }
   const grown = new Set((notebook.happenings ?? []).filter((h) => h.status === "grown" && h.thread).map((h) => h.thread));
-  dueThreads(notebook, now).filter((d) => grown.has(d.thread.id)).slice(0, 2).forEach(({ thread, step }, i) => {
-    const key = `due_${i + 1}`;
-    questions[key] = {
-      type: "noul",
-      instructions: `In the latest reply, does this happen, or is its sign clearly shown? Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ""}`,
-      criteria: { true: "The latest reply shows it or its sign.", false: "The latest reply does not show it, or only hints vaguely." }
-    };
-    marks[key] = { kind: "step", thread: thread.id, step: step.id };
-  });
+  stepQuestions(dueThreads(notebook, now).filter((d) => grown.has(d.thread.id)).slice(0, 2), questions, marks);
   notebook.story.hiddenTruth.slice(0, QUICK.maxTruths).forEach((truth, i) => {
     const key = `truth_${i + 1}`;
     questions[key] = {
@@ -3443,9 +3476,10 @@ function lightQuestions(notebook, now = 0, scene = "", happenings = false) {
   selfQuestions(notebook, now, scene, questions, marks);
   return { questions, marks };
 }
-function quickState(notebook, clock, playerMessage, latestReply) {
+function quickState(notebook, clock2, playerMessage, latestReply, location) {
   return {
-    storyTime: describeClock(clock),
+    storyTime: describeClock(clock2),
+    ...location ? { location: location.slice(0, 200) } : {},
     storyQuestion: notebook.story.question,
     people: notebook.people.filter((p) => p.status === "active").map((p) => p.name),
     openThreads: notebook.threads.filter((t) => t.status === "open").map((t) => t.title),
@@ -3581,11 +3615,11 @@ function toRecall(results, room) {
     if (!r)
       continue;
     for (const m of r.memories ?? []) {
-      const text = oneLine2(m.content ?? "");
-      if (!text || seen.has(m.sourceId ?? text))
+      const text2 = oneLine2(m.content ?? "");
+      if (!text2 || seen.has(m.sourceId ?? text2))
         continue;
-      seen.add(m.sourceId ?? text);
-      moments.push({ text, score: typeof m.finalScore === "number" ? m.finalScore : 0 });
+      seen.add(m.sourceId ?? text2);
+      moments.push({ text: text2, score: typeof m.finalScore === "number" ? m.finalScore : 0 });
     }
     for (const e of r.entityContext ?? []) {
       if (people.has(e.name))
@@ -3603,10 +3637,10 @@ function toRecall(results, room) {
       arc = oneLine2(r.arcContext).slice(0, 600);
   }
   let left = room - arc.length;
-  const take = (list, cap) => {
+  const take = (list2, cap2) => {
     const out = [];
-    for (const line of list) {
-      const l = line.slice(0, cap);
+    for (const line of list2) {
+      const l = line.slice(0, cap2);
       if (l.length + 1 > left)
         continue;
       out.push(l);
@@ -3638,8 +3672,8 @@ function alreadyInPrompt(r, prompt) {
   const sample = r.moments.slice(0, 3).map((m) => m.slice(0, 80).toLowerCase()).filter((s) => s.length >= 30);
   if (!sample.length)
     return false;
-  const text = prompt.replace(/\s+/g, " ").toLowerCase();
-  return sample.some((s) => text.includes(s));
+  const text2 = prompt.replace(/\s+/g, " ").toLowerCase();
+  return sample.some((s) => text2.includes(s));
 }
 
 // src/prompts.ts
@@ -3662,20 +3696,23 @@ var MEMORY = (r) => r && hasRecall(r) ? `"memory" is what Lumiverse remembers of
 ` : "";
 var NOTES = `- "notes" are standing wishes from the player, who co-writes this story. Every plan must respect them. When the chat itself goes against one, the chat decides what happened, but plan what comes next by the notes.
 `;
-var SHAPE = `{
- "story": {"question": "one sentence: what this part of the story is about, as a question. It stays the same for the whole part; never rewrite it into what is happening in the current scene", "stakes": "what can be won or lost", "direction": "roughly where it could end, as possibilities", "hiddenTruth": ["established background facts the player does not know yet"], "twist": "a twist, or empty", "cameOut": ["hidden truths the player has since learned, moved here word for word from hiddenTruth or twist"]},
- "arc": {"shape": "conflict|kishotenketsu", "stage": "setup|rising|climax|resolution for conflict; ki|sho|ten|ketsu for kishotenketsu", "turn": "kishotenketsu only: what the turn is, or empty", "main": "the id of the thread that is this part's main storyline"},
- "seeds": [{"id": "green-wax", "detail": "an ordinary-looking detail the narrator can mention in passing", "payoff": "what it turns out to mean later", "pays": "the thread id or turn it pays into", "status": "waiting|planted|paid|echo|dropped"}],
- "people": [{"id": "cole", "name": "Cole", "aliases": [], "role": "short role", "wants": "what they want", "doing": "what they are doing about it right now, on or off screen", "hint": "a narrator-safe note on how to play them, with no secrets", "voice": "how they talk: word choice, sentence length and rhythm, habits and tics, what they never say, and one short sample line that shows the sound (an example, not a catchphrase); no secrets", "depth": "what keeps them from being a stock type: a contradiction (a want that pulls against a fear or a habit), one specific detail that is not the obvious one for their role, a tie to the world, and the other side of them (how they are when they are not doing their signature thing); no secrets", "drift": "", "sheet": "only for the few who matter most: a fuller character sheet, like a short character card (personality, history, habits, relationships, how they treat the player character, what they are like when pushed); no appearance, no secrets; empty for everyone else", "met": false, "status": "active"}],
- "threads": [{"id": "stolen-ring", "title": "The stolen ring", "speed": "urgent|steady|slow", "why": "why it matters, including hidden causes", "hint": "why it matters, in one or two narrator-safe sentences with no secrets (not a recap of the current scene)", "people": ["cole"], "status": "open", "closedReason": "", "outcome": "once closed: won|lost|faded (how it ended for the player)", "scar": "once lost: how it still shows, in narrator-safe words", "ifFollowed": "what following it leads to", "ifIgnored": "what happens if it is left alone", "stakes": ["one or two open questions about people that play will answer, e.g. Will Katy keep the secret?"], "alone": {"lean": "threat|ordinary", "good": "how it ends well without the player", "mixed": "how it ends in between", "bad": "how it ends badly"}, "involved": false, "steps": [{"id": "owner-notices", "text": "what happens", "sign": "how it reaches the player, as something they can act on: a thing in their hands, an offer, a question put to them, someone waiting on their answer", "afterHours": 24, "cost": "the catch that comes with it, in narrator-safe words: a price, a string attached, someone it angers, a new problem it opens", "opening": "the moment it needs, in concrete words: who is there, where, what has happened first, what kind of moment (e.g. Cole and the player are alone after closing)", "with": ["cole"], "status": "waiting"}]}],
- "buildings": [{"id": "vance-house", "name": "the Vance house", "aliases": ["Vance Residence", "home"], "floors": [{"name": "Upstairs", "rooms": [{"name": "Master bedroom", "aliases": [], "near": ["Hall bathroom", "Landing"]}]}, {"name": "Downstairs", "rooms": [{"name": "Kitchen", "aliases": ["breakfast nook"], "near": ["Living room", "Patio door"]}]}]}],
+var PEOPLE = ` "people": [{"id": "cole", "name": "Cole", "aliases": [], "role": "short role", "wants": "what they want", "doing": "what they are doing about it right now, on or off screen", "hint": "a narrator-safe note on how to play them, with no secrets", "voice": "how they talk: word choice, sentence length and rhythm, habits and tics, what they never say, and one short sample line that shows the sound (an example, not a catchphrase); no secrets", "depth": "what keeps them from being a stock type: a contradiction (a want that pulls against a fear or a habit), one specific detail that is not the obvious one for their role, a tie to the world, and the other side of them (how they are when they are not doing their signature thing); no secrets", "drift": "", "sheet": "only for the few who matter most: a fuller character sheet, like a short character card (personality, history, habits, relationships, how they treat the player character, what they are like when pushed); no appearance, no secrets; empty for everyone else", "met": false, "status": "active"}]`;
+var THREADS = ` "threads": [{"id": "stolen-ring", "title": "The stolen ring", "speed": "urgent|steady|slow", "why": "why it matters, including hidden causes", "hint": "why it matters, in one or two narrator-safe sentences with no secrets (not a recap of the current scene)", "people": ["cole"], "status": "open", "closedReason": "", "outcome": "once closed: won|lost|faded (how it ended for the player)", "scar": "once lost: how it still shows, in narrator-safe words", "ifFollowed": "what following it leads to", "ifIgnored": "what happens if it is left alone", "stakes": ["one or two open questions about people that play will answer, e.g. Will Katy keep the secret?"], "alone": {"lean": "threat|ordinary", "good": "how it ends well without the player", "mixed": "how it ends in between", "bad": "how it ends badly"}, "involved": false, "steps": [{"id": "owner-notices", "text": "what happens", "sign": "how it reaches the player, as something they can act on: a thing in their hands, an offer, a question put to them, someone waiting on their answer", "afterHours": 24, "cost": "the catch that comes with it, in narrator-safe words: a price, a string attached, someone it angers, a new problem it opens", "opening": "the moment it needs, in concrete words: who is there, where, what has happened first, what kind of moment (e.g. Cole and the player are alone after closing)", "with": ["cole"], "status": "waiting"}]}]`;
+var RECORD = ` "buildings": [{"id": "vance-house", "name": "the Vance house", "aliases": ["Vance Residence", "home"], "floors": [{"name": "Upstairs", "rooms": [{"name": "Master bedroom", "aliases": [], "near": ["Hall bathroom", "Landing"]}]}, {"name": "Downstairs", "rooms": [{"name": "Kitchen", "aliases": ["breakfast nook"], "near": ["Living room", "Patio door"]}]}]}],
  "covers": [{"id": "upset-stomach", "by": "player, or the id of the person who told it", "told": ["ids of the people who were told it"], "said": "the lie as it was told", "hides": "what it covers up", "status": "holding|strained|exposed"}],
  "events": ["important things that already happened in the chat"],
  "clock": {"day": 1, "hour": null, "label": "how the story describes the time"},
  "rhythm": "calm|rising|peak|aftermath|stalled",
  "summary": "one short spoiler-free line for the player",
  "taste": ["up to six short lines on what this player seems to enjoy, from how they play"],
- "recap": "where the story stands now, in two or three plain sentences for the player: what has happened and where things were left. No secrets, no plans, nothing the player has not seen"
+ "recap": "where the story stands now, in two or three plain sentences for the player: what has happened and where things were left. No secrets, no plans, nothing the player has not seen"`;
+var SHAPE = `{
+ "story": {"question": "one sentence: what this part of the story is about, as a question. It stays the same for the whole part; never rewrite it into what is happening in the current scene", "stakes": "what can be won or lost", "direction": "roughly where it could end, as possibilities", "hiddenTruth": ["established background facts the player does not know yet"], "twist": "a twist, or empty", "cameOut": ["hidden truths the player has since learned, moved here word for word from hiddenTruth or twist"]},
+ "arc": {"shape": "conflict|kishotenketsu", "stage": "setup|rising|climax|resolution for conflict; ki|sho|ten|ketsu for kishotenketsu", "turn": "kishotenketsu only: what the turn is, or empty", "main": "the id of the thread that is this part's main storyline"},
+ "seeds": [{"id": "green-wax", "detail": "an ordinary-looking detail the narrator can mention in passing", "payoff": "what it turns out to mean later", "pays": "the thread id or turn it pays into", "status": "waiting|planted|paid|echo|dropped"}],
+${PEOPLE},
+${THREADS},
+${RECORD}
 }`;
 var shapeWith = (mystery, happenings = false) => [mystery ? MYSTERY_SHAPE : "", happenings ? ROADSIDE_SHAPE : ""].filter(Boolean).reduce((shape, part) => shape.replace(/\n\}$/, `,
  ${part}
@@ -3720,7 +3757,53 @@ Return {"record": "..."}: the story so far, rewritten to include this part. Keep
 }
 var GOON = "This story is erotic first: the intimate scenes are the main story, and the rest exists to lead to the next one. Plan for that. Storylines are about desire, attraction, tension, and who ends up with whom. Their steps build heat and bring people together: a charged moment, an invitation, a dare, a rival, a confession, a door left open, being caught. A storyline's payoff is usually an encounter. Pace it in waves: build-up, the encounter, afterglow, then a new spark; no long stretch goes by without someone wanting someone. Keep what makes it a good story: people with their own wants and tastes, who hold their ground and say no as well as yes, so a yes is earned; threads and breadcrumbs that pay off; a world that makes sense. The plot can be light; it is how people end up in each other's way.";
 var GOON_PEOPLE = `This story is erotic first: in each person's "wants" and "doing", keep who they want, what they want from them, and how they go after it.`;
+var CREATE_TRACKER = `Tracker: many presets make the narrator write a status block in each reply (time, place, who is present). Look at the sample replies and saved variables. For each of these fields that is reliably present, describe where it lives: "datetime" or "date" and "time" (the story date and time), "location", "present" (who is in the scene). Use only these methods:
+${TRACKER_METHODS}Each field: {"name": "datetime|date|time|location|present", "type": "datetime|date|time|text|list", "source": {...}}. If there is no tracker, return an empty fields list. Never guess a format you cannot see.`;
+var trackerRules = (input) => `- tracker: ${input.recipe.fields.length ? "return null unless the tracker fields listed as unavailable can now be read from the replies, or the format changed; then return a corrected recipe in the same format as before." : 'no tracker is known yet. If the raw replies in "replies" carry a status block (time, place, who is present), as tags, tag attributes, or labeled lines, return a recipe for it; otherwise return null. The opening message is left out, because presets seldom add a tracker to it.'}${input.replies.length ? ` Recipe methods:
+${TRACKER_METHODS}` : ""}`;
+var timeRules = (input) => `- Clock: ${input.clockOwner.day === "tracker" && input.clockOwner.hour === "tracker" ? "the tracker owns the time; copy its current day and hour." : `set the story time as of the last message. The tracker owns: ${[input.clockOwner.day === "tracker" ? "the day" : "", input.clockOwner.hour === "tracker" ? "the hour" : ""].filter(Boolean).join(" and ") || "nothing"}; you set the rest.`} Time only moves forward. Do not count the same time twice.
+- Rhythm: how the story feels right now (peak during a big moment, aftermath right after one, stalled if nothing has changed for a while).
+`;
+var PEOPLE_KEEP = `- Sheets: keep each "sheet" true to how the person has actually been in the chat, adding what has changed. Return a sheet only when it changes. Someone who has become important gets one; never more than six. Fill in "depth" for anyone who has none.
+- Voices: fill in "voice" for anyone who has none, and keep each one steady once set, based on who the person is and the moments they sounded most like themselves, not on how the narrator has been writing everyone lately. If several people have started to sound alike, give each a clearly different voice.
+- Standing patterns: when the card or lorebook gives someone a way they keep acting (keeps chasing someone through refusals, always haggles, never admits a mistake), keep it in their "hint" so it is not lost as the story moves on.
+- Drift: compare how each person in the recent chat talks and behaves with their voice, depth, sheet, and the card. Three failures to catch: sounding like everyone else (the narrator's default voice); being shrunk to one trait played louder and louder (always teasing, always shy, always angry) while the rest of them goes missing; and letting go of what they are after: someone who pursues the player character stops after one refusal, a rival suddenly concedes, a running dynamic the card says they keep up quietly dies. A no or a setback changes how someone goes after what they want, not whether: they back off when pushed away and never force anything, then come back later with a new angle. Someone who has truly given it up in the chat, for a reason that would hold for them, has changed rather than slipped: record that in "wants" instead. If someone has slipped, set their "drift" to one or two narrator-safe sentences naming what slipped and what they are really like, in how they talk and how they act ("Dina has gone warm and wordy. She is dry and clipped, teases rather than explains, and makes people earn a yes."). Keep it while it still applies; set it to "" once they sound like themselves again. Most people are fine most of the time.
+`;
+var PRESET = `This chat's preset plans the story itself. Keep a private record of the people and what actually happened. Leave the main plot, future events, twists and pacing to the preset.
+Use the card and lore as canon. A narrator or setting card is not a person. Draw the cast from its world. Use memory and storySoFar as earlier history. The chat wins over guesses and tracker predictions. An attempt is not a success. The player's unspoken thoughts and wishes are private, never actions, promises or requests for others to fulfill.
+Keep each person's own wants and voice. In "hint", keep their standing behavior and, when relevant, one specific way a choice the player made still affects how they treat them. Ground it in something that person witnessed or learned, like a favor owed or a boundary respected. Preserve it until something changes. Never script a future scene. Keep all secrets out of role, wants, doing, hint, voice, sheet and drift.
+Keep stable short ids. Record only real ongoing situations in threads, with no future steps. Keep recap, summary and taste free of plans and secrets. Respect the player's preferences, including likes.`;
+function presetShape(around, side = false) {
+  return `{
+ "story": {"question": "one question about the situation the chat establishes", "stakes": "what matters now", "hiddenTruth": ["only established secrets"], "cameOut": ["facts the player has learned"]},
+${PEOPLE},
+${side ? THREADS : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
+${RECORD}${around ? `,
+ ` + ROADSIDE_SHAPE : ""}
+}`;
+}
+function refill(count3, path) {
+  return count3 ? `Include ${count3} new ready ${count3 === 1 ? "happening" : "happenings"} in "${path}" this time, even if nothing else changed. Use fresh ids and complete entries with trails. Make one fit the current place and activity, rooted in ordinary life there. Respect a close setting.
+` : "";
+}
+function presetCreation(material, preferences, ideas, keep) {
+  const around = happeningsOn(preferences);
+  return [
+    { role: "system", content: `${SAFETY}
+${PRESET}
+Return {"notebook": ${presetShape(around)}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["\u2026"]' : ""}${ideas ? ', "playerPeople": []' : ""}}.
+Record important events, time and who has met the player. Never write the player's character as a cast member. Use at most six sheets. Empty lists are fine for situations and secrets.
+${preferences.goon ? GOON_PEOPLE : ""}
+${ideas ? 'Use ideas as wishes, never as past events. For people the player described, add a sheet and list {"person": "their id", "from": "verbatim description from ideas"} in playerPeople.' : ""}
+${keep ? "Keep the wishes in one to four short spoiler-free standing notes in the player\u2019s words." : ""}
+${around ? refill(happeningsNeeded(), "notebook.happenings") + ROADSIDE_WRITE : ""}
+${CREATE_TRACKER}` },
+    { role: "user", content: JSON.stringify({ task: "grimoire-create-v1", preferences, ...ideas ? { ideas } : {}, ...material, ...around ? { newHappeningsNeeded: happeningsNeeded() } : {} }) }
+  ];
+}
 function creationMessages(material, preferences, ideas = "", keep = false) {
+  if (preferences.planner === "preset")
+    return presetCreation(material, preferences, ideas, keep);
   const shape = preferences.shape === "auto" ? "" : ` Shape: the player chose "${preferences.shape}" for this first part of the story; set arc.shape to it${preferences.lockShape ? " (every part of this story will use it)" : ""}.`;
   const twist = preferences.twist ? 'A twist is allowed. If it fits, hide one in "hiddenTruth" and "twist" (or arc.turn for kishotenketsu), and prepare it with seeds. It is optional, not the point.' : 'Do not plan a twist. Leave "twist" empty; a kishotenketsu turn should then be a gentle change of view rather than a reveal.';
   return [
@@ -3728,13 +3811,12 @@ function creationMessages(material, preferences, ideas = "", keep = false) {
 You write a private story notebook for an ongoing roleplay chat. It gives the narrator a story of its own: where it is going, why, and how fast. The player must not see it.
 Return {"notebook": ${SHAPE}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["\u2026"]' : ""}${ideas ? ', "playerPeople": []' : ""}}.
 ${CRAFT}
-${preferences.mystery ? MYSTERY_AHEAD : ""}${LORE(material.lore)}${MEMORY(material.memory)}Tone: ${preferences.tone}. ${preferences.goon ? `${preferences.planner === "preset" ? GOON_PEOPLE : GOON} ` : ""}${preferences.likes ? '"preferences.likes" is the player telling you what they enjoy, in their own words: plan by it. ' : ""}${twist}${shape}
+${preferences.mystery ? MYSTERY_AHEAD : ""}${LORE(material.lore)}${MEMORY(material.memory)}Tone: ${preferences.tone}. ${preferences.goon ? `${GOON} ` : ""}${preferences.likes ? '"preferences.likes" is the player telling you what they enjoy, in their own words: plan by it. ' : ""}${twist}${shape}
 ${WORLD(preferences.size)}${ideas ? `
 The player, who co-writes this story, shared ideas for it in "ideas". Build the notebook around them where they fit the card: give them threads, people, or breadcrumbs, paced like everything else, so they arrive in time rather than all at once. They are wishes for where the story can go, not events that already happened. If they describe a person (someone they would like to meet, or someone already in their character's life), make that person, give them a "sheet" that builds on what the player wrote without repeating it, and list them in "playerPeople": [{"person": "their id", "from": "the player's description of them, copied word for word from ideas"}]; their words are kept as they wrote them.${keep ? ` Also return "notes": one to four short standing instructions in plain words that keep these wishes in force, as close to the player's own words as you can, with no spoilers.` : ""}` : ""}
 If the chat already has messages, start from what has happened: record it under events, mark people met, and set the clock to now. A long chat comes with "storySoFar", a record of everything before the messages in "chat"; treat it as part of the chat. Keep events compact: at most about 30 short lines, merging older ones. Threads and people the chat already started come first; plan new ones around them.
 
-Tracker: many presets make the narrator write a status block in each reply (time, place, who is present). Look at the sample replies and saved variables. For each of these fields that is reliably present, describe where it lives: "datetime" or "date" and "time" (the story date and time), "location", "present" (who is in the scene). Use only these methods:
-${TRACKER_METHODS}Each field: {"name": "datetime|date|time|location|present", "type": "datetime|date|time|text|list", "source": {...}}. If there is no tracker, return an empty fields list. Never guess a format you cannot see.` },
+${CREATE_TRACKER}` },
     { role: "user", content: JSON.stringify({ task: "grimoire-create-v1", preferences, ...ideas ? { ideas } : {}, ...material }) }
   ];
 }
@@ -3759,14 +3841,47 @@ var REPLAN = `- The story has been running ahead of its plan: things kept happen
 `;
 var REVIEW = `- This update is also a full review. Besides the usual, read the whole notebook against the chat and fix what has drifted: people whose wants, doing, or voice no longer match how they have been; storylines whose plans no longer make sense after what happened; planted details whose payoff no longer fits (give them one that does); openings that can no longer come; steps with no cost; hidden truths the chat has already let out. Keep what still works exactly as it is.
 `;
+function presetCheckup(input) {
+  const { notebook, preferences, reason, review, notes } = input;
+  const around = happeningsOn(preferences);
+  const follow = notebook.happenings?.some((h) => h.status === "following" && h.size === "teeth");
+  const grown = new Set(notebook.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
+  const side = follow || notebook.threads.some((t) => grown.has(t.id) && t.status === "open");
+  const record8 = {
+    ...notebook,
+    arc: undefined,
+    beats: undefined,
+    seeds: undefined,
+    threads: notebook.threads.map((t) => grown.has(t.id) ? t : { id: t.id, title: t.title, people: t.people, status: t.status, closedReason: t.closedReason })
+  };
+  const { part, replan, held, pace, due, resync, ...context } = input;
+  const count3 = around ? happeningsNeeded(notebook.happenings) : 0;
+  return [
+    { role: "system", content: `${SAFETY}
+${PRESET}
+Return {"changes": {...}, "tracker": null or {"fields": [...], "note": ""}}.
+${around ? refill(count3, "changes.happenings") : ""}"changes" contains only new or changed entries, each complete with its id. Append only new events. Give changed story fields only, each list in full. Use this shape:
+${presetShape(around || !!follow, side)}
+Keep people, met status, events, recap, taste and covers current. Mark lies strained when doubted and exposed when uncovered. Move revealed facts verbatim from hiddenTruth or twist into cameOut. A suspicion doesn't count. Preserve existing ids and history. Close a situation only when the chat settles it. Leave any old plans dormant.
+${notes.length ? "Honor standing notes as wishes, never events." : ""}
+${review ? "Review the whole record for missed changes in people, relationships and knowledge." : ""}
+${reason.startsWith(SLIPPING) ? SLIP(reason.slice(SLIPPING.length + 2)) : ""}${preferences.goon ? GOON_PEOPLE : ""}
+${PEOPLE_KEEP}${timeRules(input)}${trackerRules(input)}
+${around || side ? "The one exception is happenings. Only plan steps for a side storyline grown from one the player followed. Keep its title, hint, sign and cost safe for the narrator. Mark steps shown only when their sign reached the player. Keep every existing step and check quick marks against the chat." : ""}
+${around ? ROADSIDE_WRITE : ""}${follow ? ROADSIDE_GROW : ""}` },
+    { role: "user", content: JSON.stringify({ task: "grimoire-checkup-v1", ...context, notebook: record8, ...around ? { newHappeningsNeeded: count3 } : {} }) }
+  ];
+}
 function checkupMessages(input) {
+  if (input.preferences.planner === "preset")
+    return presetCheckup(input);
   const happenings = happeningsOn(input.preferences);
   const away = input.preferences.size !== "close" && input.away.length ? ' "away" lists people the player has met who have not been seen for a while: give one or two of them a reason to come back soon, through what they want.' : "";
   return [
     { role: "system", content: `${SAFETY}
 You keep a private story notebook up to date while a roleplay chat goes on. You see the whole notebook and the chat since the last check-up.
 Return {"changes": {...}, "tracker": null or {"fields": [...], "note": ""}, "speedUps": {}}.
-"changes" holds only what is different after this update, in the notebook's own shape: ${shapeWith(!!input.notebook.mystery, happenings)}
+${happenings ? refill(happeningsNeeded(input.notebook.happenings), "changes.happenings") : ""}"changes" holds only what is different after this update, in the notebook's own shape: ${shapeWith(!!input.notebook.mystery, happenings)}
 In "changes": "people", "threads", "seeds", "covers"${happenings ? ', "buildings" and "happenings"' : ' and "buildings"'} list only the items that are new or changed, each one complete (a changed thread includes all of its steps, a changed person all of their fields); anything you leave out stays exactly as it is. "story" and "arc" give only the fields that change (a list such as hiddenTruth is given whole). "events" gives only new events. Give "clock", "rhythm", "summary", "recap" and "taste" whenever they change. Leave everything else out; do not copy unchanged items.
 Rules for the update:
 ${LORE(input.lore) ? `- ${LORE(input.lore)}` : ""}${MEMORY(input.memory) ? `- ${MEMORY(input.memory)}` : ""}${input.notes.length ? NOTES : ""}${input.replan ? REPLAN : ""}${input.review ? REVIEW : ""}${input.reason.startsWith(SLIPPING) ? SLIP(input.reason.slice(SLIPPING.length + 2)) : ""}${input.resync ? RESYNC(input.held) : ""}${input.part ? `- This part of the story is about ${input.part.elapsed} replies in, of roughly ${input.part.length}. Spread what is left across the rest of it: the climax and the biggest moments belong in the last third, and new storylines should fit the time that is left rather than pile on. If everything resolves early anyway, open the next part as usual.
@@ -3780,32 +3895,35 @@ ${LORE(input.lore) ? `- ${LORE(input.lore)}` : ""}${MEMORY(input.memory) ? `- ${
 - ${WORLD(input.preferences.size)}${away}
 ${input.preferences.size !== "close" ? `- Where the story goes: "places" lists where recent scenes took place. After a long stretch in the same few rooms, let one storyline's next step give the player a reason to go somewhere else, grown from how these people live (a shift, an errand, an event already mentioned, a favor, trouble elsewhere), set up a little ahead where you can. Vary it, never on a schedule; if they don't go, the world goes on without them.
 ` : ""}- Places: add a layout in "buildings" for any building the story has spent time in that has none (see 3d), and add rooms the chat has shown; never move rooms the chat has already used.
-${input.preferences.planner === "preset" ? `- This chat's preset plans the story itself (its own arc, foreshadowing, off-screen events). Grimoire does not plan here; its notes only keep the narrator true to the people and to what has happened. So in this update: keep "people" accurate (who they are, what they want and are doing now, voice, depth, sheet, drift; add people who now matter), record what came out and what the player character told people, and keep "recap" and "summary" current. Do not invent new storylines, steps, or seeds to push the story anywhere; let threads simply record what is going on, and close them when the chat closes them.${happenings ? " The one exception is happenings (below): keep the set, and grow one the player follows into a side storyline, which Grimoire then runs like any other (keep planning its steps)." : ""}
-` : ""}${input.preferences.goon ? `- ${input.preferences.planner === "preset" ? GOON_PEOPLE : GOON}
+${input.preferences.goon ? `- ${GOON}
 ` : ""}- What the player enjoys: ${input.preferences.likes ? '"preferences.likes" is the player telling you what they enjoy, in their own words. It comes first: plan by it, and never let "taste" contradict it. Beyond that, keep' : "keep"} "taste" current, from how they actually play: which storylines and people they go after, which scenes they stay in and write the most for, what they skip past (short plain lines, like "lingers in quiet scenes with Mira"). It is shown to the player, so no plans or secrets. Judge it against what is normal for this chat: what the card delivers all the time anyway is not a taste, and a long intimate scene says nothing by its length. Plan toward it as one ingredient among others, never the same thing every time.
 - Openings: every waiting step needs an "opening" and, where someone must be there, "with" (see 4b). Give one to any step that has none, and rewrite one the story has made impossible.
 - Recap: keep "recap" current. It is shown to the player, so it holds no secrets and no plans.
 ${input.notebook.mystery ? MYSTERY_KEEP : ""}${happenings ? ROADSIDE_KEEP : ""}- Lies: record new lies that matter in "covers" (see 3c) and keep every one. Mark one "strained" when someone in the chat starts to doubt it and "exposed" once it comes apart; an exposed lie never goes back. A lie that has held for a while needs upkeep: plan a step for it.
 - Secrets that came out: once the chat shows the player has learned a hidden truth (or the twist), or it came out where they could see, move it word for word to story.cameOut and out of hiddenTruth (empty twist if it was the twist). From then on it is a known fact: rewrite hints, "doing", and plans so nobody acts as if it were still secret, and build on it. A suspicion or a guess is not learning it. Never move anything back out of cameOut.
-- Sheets: keep each "sheet" true to how the person has actually been in the chat, adding what has changed. Return a sheet only when it changes. Someone who has become important gets one; never more than six. Fill in "depth" for anyone who has none.
-- Voices: fill in "voice" for anyone who has none, and keep each one steady once set, based on who the person is and the moments they sounded most like themselves, not on how the narrator has been writing everyone lately. If several people have started to sound alike, give each a clearly different voice.
-- Standing patterns: when the card or lorebook gives someone a way they keep acting (keeps chasing someone through refusals, always haggles, never admits a mistake), keep it in their "hint" so it is not lost as the story moves on.
-- Drift: compare how each person in the recent chat talks and behaves with their voice, depth, sheet, and the card. Three failures to catch: sounding like everyone else (the narrator's default voice); being shrunk to one trait played louder and louder (always teasing, always shy, always angry) while the rest of them goes missing; and letting go of what they are after: someone who pursues the player character stops after one refusal, a rival suddenly concedes, a running dynamic the card says they keep up quietly dies. A no or a setback changes how someone goes after what they want, not whether: they back off when pushed away and never force anything, then come back later with a new angle. Someone who has truly given it up in the chat, for a reason that would hold for them, has changed rather than slipped: record that in "wants" instead. If someone has slipped, set their "drift" to one or two narrator-safe sentences naming what slipped and what they are really like, in how they talk and how they act ("Dina has gone warm and wordy. She is dry and clipped, teases rather than explains, and makes people earn a yes."). Keep it while it still applies; set it to "" once they sound like themselves again. Most people are fine most of the time.
-- Seeds: mark a seed "planted" once the chat has mentioned its detail, and "paid" once it came back with its meaning; never move one back to waiting. When a thread ends where the player can't see, consider an "echo" (detail: how the player could hear of it). When the narrator mentions a striking detail in passing, consider making it a seed with a payoff.
+${PEOPLE_KEEP}- Seeds: mark a seed "planted" once the chat has mentioned its detail, and "paid" once it came back with its meaning; never move one back to waiting. When a thread ends where the player can't see, consider an "echo" (detail: how the player could hear of it). When the narrator mentions a striking detail in passing, consider making it a seed with a payoff.
 - Some presets add panels to each reply (scene notes, character thoughts, "seeds"): what they say happened in the scene happened, but their guesses are the narrator's inventions; never let them overwrite the notebook's truth. Keep the notebook compact: merge old events.
 - Arc: move the stage on when the story has (ki to sho once people and place are established; sho to ten only after development has had room and the turn's seeds are planted; ten to ketsu once the turn has landed; conflict goes setup, rising, climax, resolution the same way). Keep arc.main pointing at the thread that carries the story. When most threads have closed or the story question has been answered, open the next arc: a new story question if needed, and new threads that grow from what has happened and from what people now want, with a main storyline that opens at once (see 1a). The story goes on as long as the player plays.
-- Clock: ${input.clockOwner.day === "tracker" && input.clockOwner.hour === "tracker" ? "the tracker owns the time; copy its current day and hour." : `set the story time as of the last message. The tracker owns: ${[input.clockOwner.day === "tracker" ? "the day" : "", input.clockOwner.hour === "tracker" ? "the hour" : ""].filter(Boolean).join(" and ") || "nothing"}; you set the rest.`} Time only moves forward. Do not count the same time twice.
-- Rhythm: how the story feels right now (peak during a big moment, aftermath right after one, stalled if nothing has changed for a while).
-${input.preferences.lockShape && input.preferences.shape !== "auto" ? `- Shape: the player wants every part of this story to be "${input.preferences.shape}". Keep arc.shape "${input.preferences.shape}"; a new part uses it too.
+${timeRules(input)}${input.preferences.lockShape && input.preferences.shape !== "auto" ? `- Shape: the player wants every part of this story to be "${input.preferences.shape}". Keep arc.shape "${input.preferences.shape}"; a new part uses it too.
 ` : ""}- Pace mode chosen by the player: ${input.pace}. In quiet mode, do not start new trouble; urgent things still play out.
 - Summary: one short line the player sees, with no spoilers, like "Notebook updated after the tavern."
-- tracker: ${input.recipe.fields.length ? "return null unless the tracker fields listed as unavailable can now be read from the replies, or the format changed; then return a corrected recipe in the same format as before." : 'no tracker is known yet. If the raw replies in "replies" carry a status block (time, place, who is present), as tags, tag attributes, or labeled lines, return a recipe for it; otherwise return null. The opening message is left out, because presets seldom add a tracker to it.'}${input.replies.length ? ` Recipe methods:
-${TRACKER_METHODS}` : ""}
+${trackerRules(input)}
 ${CRAFT_CHECKUP}` },
-    { role: "user", content: JSON.stringify({ task: "grimoire-checkup-v1", ...input }) }
+    { role: "user", content: JSON.stringify({ task: "grimoire-checkup-v1", ...input, ...happenings ? { newHappeningsNeeded: happeningsNeeded(input.notebook.happenings) } : {} }) }
   ];
 }
 function talkMessages(input) {
+  if (input.preferences.planner === "preset" && !input.push)
+    return [
+      { role: "system", content: `${SAFETY}
+${PRESET}
+The player is talking to Grimoire outside the story in "exchange". Answer in one or two short sentences. Never reveal plans, private facts or people the player has not met.
+Return {"ask": false, "reply": "...", "changes": null, "note": ""}.
+For a correction to a person, give only changed people with their complete fields in "changes": {${PEOPLE}}. For wishes about the main story, explain that the preset leads it. Never claim to have set a scene in motion. For a move right now, suggest typing $grimoire in the chat.
+${input.keep ? "Put their wish into note as one short spoiler-free standing instruction in their own words." : "Leave note empty. They can pin a lasting wish by checking the box."}
+${input.mustAct ? "Do not ask another question." : "Only if needed, ask one brief question in reply and set ask true, changes null and note empty."}` },
+      { role: "user", content: JSON.stringify({ task: "grimoire-talk-v1", ...input }) }
+    ];
   return [
     { role: "system", content: `${SAFETY}
 You are Grimoire, the private planner behind an ongoing roleplay chat. The player co-writes this story with you: they play the scene in front of them, and you keep the whole story in mind. Right now they are talking to you directly, outside the story, to give notes or feedback.
@@ -3861,8 +3979,8 @@ function describeChanges(before, after) {
       later++;
     else if (moved < 0)
       sooner++;
-    const words = (steps) => steps.map((s) => [s.id, s.text, s.sign]);
-    if (!same2(words(waiting), words(wasWaiting)))
+    const words4 = (steps) => steps.map((s) => [s.id, s.text, s.sign]);
+    if (!same2(words4(waiting), words4(wasWaiting)))
       rewritten++;
   }
   if (added)
@@ -3940,18 +4058,20 @@ function applyChanges(base, changes) {
     const items = c[key];
     if (!Array.isArray(items) || !items.length)
       continue;
-    const list = [...out[key] ?? []];
+    const list2 = [...out[key] ?? []];
     for (const item of items) {
       if (!item || typeof item !== "object" || typeof item.id !== "string")
         continue;
-      const at = list.findIndex((x) => x.id === item.id);
-      if (at >= 0)
-        list[at] = item;
+      const at = list2.findIndex((x) => x.id === item.id);
+      if (at >= 0 && (key === "people" || key === "happenings"))
+        list2[at] = { ...list2[at], ...item };
+      else if (at >= 0)
+        list2[at] = item;
       else
-        list.push(item);
+        list2.push(item);
       touched = true;
     }
-    out[key] = list;
+    out[key] = list2;
   }
   for (const key of ["story", "arc"]) {
     const part = c[key];
@@ -4102,8 +4222,8 @@ function fixLead(previous, revised, prefs) {
   if (!ready(current) && (fresh || !current || STAGES[out.arc.shape].indexOf(out.arc.stage) < 2)) {
     const open = out.threads.filter(ready);
     const rank = { urgent: 0, steady: 1, slow: 2 };
-    const pick = open.find((t) => t.id === previous?.arc.main) ?? [...open].sort((a, b) => rank[a.speed] - rank[b.speed])[0];
-    out = { ...out, arc: { ...out.arc, main: pick?.id ?? "" } };
+    const pick2 = open.find((t) => t.id === previous?.arc.main) ?? [...open].sort((a, b) => rank[a.speed] - rank[b.speed])[0];
+    out = { ...out, arc: { ...out.arc, main: pick2?.id ?? "" } };
   }
   if (fresh)
     out = { ...out, threads: out.threads.map((t) => t.id === out.arc.main && t.speed === "slow" ? { ...t, speed: "steady" } : t) };
@@ -4129,7 +4249,7 @@ function spentProblems(previous, revised) {
 }
 function specificProblems(previous, revised) {
   const problems = [];
-  for (const t of revised.threads.filter((t) => t.status === "open")) {
+  for (const t of revised.threads.filter((t2) => t2.status === "open")) {
     const old = previous?.threads.find((o) => o.id === t.id);
     if (!old && !t.people.length)
       problems.push(`Storyline "${t.id}" needs someone who drives it: list at least one person from "people" in its people.`);
@@ -4147,11 +4267,11 @@ function fixSpecific(revised) {
 var MAX_TEXT = 8000;
 var BATCH = 128;
 var KEEP = 4000;
-function sig(text) {
+function sig(text2) {
   let h = 5381;
-  for (let i = 0;i < text.length; i++)
-    h = (h << 5) + h + text.charCodeAt(i) | 0;
-  return `${text.length}:${h}`;
+  for (let i = 0;i < text2.length; i++)
+    h = (h << 5) + h + text2.charCodeAt(i) | 0;
+  return `${text2.length}:${h}`;
 }
 function unit(v) {
   let n = 0;
@@ -4181,11 +4301,11 @@ class MeaningIndex {
     const pool = entries.filter((e) => !e.constant);
     if (!wanted.length || !pool.length)
       return new Map;
-    const asked = await this.embed(wanted.map((q) => q.text), "query", signal);
-    const qv = asked.vectors.map(unit);
+    const asked2 = await this.embed(wanted.map((q) => q.text), "query", signal);
+    const qv = asked2.vectors.map(unit);
     const stale = pool.filter((e) => {
       const s = this.store.get(e.id);
-      return !s || s.model !== asked.model || s.sig !== sig(passageText(e));
+      return !s || s.model !== asked2.model || s.sig !== sig(passageText(e));
     });
     for (let i = 0;i < stale.length; i += BATCH) {
       const batch = stale.slice(i, i + BATCH);
@@ -4210,9 +4330,9 @@ class MeaningIndex {
       });
       out.set(e.id, top);
     }
-    for (const list of best)
-      for (const [id] of list.sort((a, b) => b[1] - a[1]).slice(0, 2))
-        out.set(id, (out.get(id) ?? 0) + 0.3);
+    for (const list2 of best)
+      for (const [id2] of list2.sort((a, b) => b[1] - a[1]).slice(0, 2))
+        out.set(id2, (out.get(id2) ?? 0) + 0.3);
     return out;
   }
 }
@@ -4246,32 +4366,32 @@ function hoursToNext(notebook, now) {
   return best;
 }
 var about = (hours) => hours < 24 ? `about ${describeDuration(Math.max(1, Math.round(hours)))}` : `about ${describeDuration(Math.round(hours / 24) * 24)}`;
-function skipOffer(notebook, moment, clock, dismissedAt) {
-  const { reply, waits } = moment;
+function skipOffer(notebook, moment2, clock2, dismissedAt) {
+  const { reply, waits } = moment2;
   if (reply === undefined || !waits)
     return null;
   if (dismissedAt && reply < dismissedAt + waits.steady)
     return null;
   const quiet = quietReplies(notebook, reply);
   const stalled = notebook.rhythm === "stalled" ? quiet >= 3 : notebook.rhythm === "calm" ? quiet >= Math.ceil(waits.steady * 0.6) : false;
-  if (!stalled || dueThreads(notebook, moment).length)
+  if (!stalled || dueThreads(notebook, moment2).length)
     return null;
-  const next = hoursToNext(notebook, moment.hours);
+  const next = hoursToNext(notebook, moment2.hours);
   if (next === null || next < 1 || next > MAX_HOURS)
     return null;
   const options = [{ hours: Math.max(1, Math.ceil(next)), label: `Skip ahead to when something happens (${about(next)})` }];
-  if (clock.hour !== null) {
-    const toEvening = 19 - clock.hour, toMorning = 24 - clock.hour + 8;
-    const plain = clock.hour < 16 ? { hours: Math.round(toEvening), label: "Skip to this evening" } : { hours: Math.round(toMorning), label: "Skip to tomorrow morning" };
-    if (plain.hours >= 1 && Math.abs(plain.hours - options[0].hours) >= 2)
-      options.push(plain);
+  if (clock2.hour !== null) {
+    const toEvening = 19 - clock2.hour, toMorning = 24 - clock2.hour + 8;
+    const plain4 = clock2.hour < 16 ? { hours: Math.round(toEvening), label: "Skip to this evening" } : { hours: Math.round(toMorning), label: "Skip to tomorrow morning" };
+    if (plain4.hours >= 1 && Math.abs(plain4.hours - options[0].hours) >= 2)
+      options.push(plain4);
   }
   return { options };
 }
-function glance(notebook, moment) {
+function glance(notebook, moment2) {
   const open = notebook.threads.filter((t) => t.status === "open");
   let next = null;
-  if (moment.reply !== undefined && moment.waits)
+  if (moment2.reply !== undefined && moment2.waits)
     for (const thread of open) {
       const index = thread.steps.findIndex((s) => s.status === "waiting");
       if (index < 0)
@@ -4279,7 +4399,7 @@ function glance(notebook, moment) {
       const from = thread.steps.slice(0, index).reverse().find((s) => s.atReply !== undefined)?.atReply ?? thread.startReply;
       if (from === undefined)
         continue;
-      const left = Math.max(0, from + moment.waits[thread.speed] - moment.reply);
+      const left = Math.max(0, from + moment2.waits[thread.speed] - moment2.reply);
       if (next === null || left < next)
         next = left;
     }
@@ -4290,10 +4410,10 @@ function glance(notebook, moment) {
     seeds: { waiting: notebook.seeds.filter((s) => s.status === "waiting").length, planted: notebook.seeds.filter((s) => s.status === "planted").length, paid: notebook.seeds.filter((s) => s.status === "paid").length, echo: notebook.seeds.filter((s) => s.status === "echo").length },
     moments: { possible: notebook.beats.filter((b) => b.status === "possible").length, big: notebook.beats.filter((b) => b.status === "possible" && b.intensity === "high").length, happened: notebook.beats.filter((b) => b.status === "happened").length },
     people: { total: notebook.people.filter((p) => p.status === "active").length, met: notebook.people.filter((p) => p.status === "active" && p.met).length },
-    ...notebook.happenings?.length ? { happenings: { ready: notebook.happenings.filter((h) => h.status === "ready").length, grown: notebook.happenings.filter((h) => h.status === "grown").length } } : {},
+    ...notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings), grown: notebook.happenings.filter((h) => h.status === "grown").length } } : {},
     nextInReplies: next,
-    dueNow: dueThreads(notebook, moment).length,
-    part: partProgress(notebook, moment)
+    dueNow: dueThreads(notebook, moment2).length,
+    part: partProgress(notebook, moment2)
   };
 }
 
@@ -4320,8 +4440,8 @@ var PACE_NAMES = {
   quiet: "Quiet",
   fast: "Fast"
 };
-var end4 = (text) => {
-  const trimmed = text.trim().replace(/(?:\.{2,}|\u2026)+(["'\u201D\u2019)]*)$/g, "$1").trim();
+var end4 = (text2) => {
+  const trimmed = text2.trim().replace(/(?:\.{2,}|\u2026)+(["'\u201D\u2019)]*)$/g, "$1").trim();
   if (!trimmed)
     return "";
   if (/[.!?]["'\u201D\u2019)]*$/.test(trimmed))
@@ -4451,7 +4571,7 @@ function distillScene(latestReply, notebook, present, reply, location, atBuildin
   };
 }
 function buildTome(input) {
-  const { notebook, reply, pace, clock, sources, intimate } = input;
+  const { notebook, reply, pace, clock: clock2, sources, intimate } = input;
   const present = presentPeople(notebook, input.narrated || input.recentChat, input.trackerPresent);
   const named = spokenOf(notebook, input.recentChat, present);
   const atBuilding = whereabouts(notebook.buildings ?? [], input.location, input.buildingId ?? "");
@@ -4655,7 +4775,7 @@ function buildTome(input) {
   const echoNow = notebook.seeds.some((s) => s.status === "echo" && s.echoAt === reply);
   const worldMovedNow = offscreenNow || echoNow;
   const rMeta = RHYTHM_META[notebook.rhythm] ?? RHYTHM_META.calm;
-  const clockLabel = describeClock(clock);
+  const clockLabel = describeClock(clock2);
   const clockSourceText = sources.day === "tracker" && sources.hour === "tracker" ? "Read from your preset\u2019s tracker" : sources.day === "tracker" || sources.hour === "tracker" ? "Partly from your tracker, rest kept by Grimoire" : "Kept by Grimoire\u2019s story clock";
   const worldItems = [
     { badge: "NOW", label: `${clockLabel}${input.location ? ` \xB7 ${input.location}` : ""}`, detail: "" },
@@ -4744,11 +4864,11 @@ function settleAlone(notebook, now, random = Math.random) {
   if (due?.alone) {
     const guarded = threads.some((t) => t.alone?.landed === "bad" && t.alone.landedAt !== undefined && reply - t.alone.landedAt < GUARD_REPLIES);
     const landed = rollEnding(due.alone.lean, guarded, random());
-    const text = due.alone[landed];
+    const text2 = due.alone[landed];
     threads = threads.map((t) => t.id !== due.id ? t : {
       ...t,
       alone: { ...t.alone, landed, landedAt: reply },
-      steps: [...t.steps, { id: ALONE_STEP, text, sign: text, afterHours: t.speed === "slow" ? 24 : 6, status: "waiting" }]
+      steps: [...t.steps, { id: ALONE_STEP, text: text2, sign: text2, afterHours: t.speed === "slow" ? 24 : 6, status: "waiting" }]
     });
   }
   return { ...notebook, threads };
@@ -4780,11 +4900,11 @@ Apart from the short options in "moves", do not continue the story or write anyt
 var line = (v, max) => typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "";
 function checkRoom(value) {
   const v = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-  const plain = line(v.plain, 1200);
+  const plain4 = line(v.plain, 1200);
   const moves = (Array.isArray(v.moves) ? v.moves : []).map((m) => line(m, 200)).filter(Boolean).slice(0, 4);
-  if (plain.length < 20)
+  if (plain4.length < 20)
     throw new Error('Return "plain": what just happened, in a few plain sentences.');
-  return { plain, moves };
+  return { plain: plain4, moves };
 }
 
 // src/look.ts
@@ -4924,18 +5044,18 @@ function validateRecipe(value) {
   const note = typeof input.note === "string" ? input.note.slice(0, 400) : "";
   return { recipe: { fields, note }, dropped };
 }
-function escape2(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function escape2(text2) {
+  return text2.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
-function areas(text, area) {
+function areas(text2, area) {
   if (area.kind === "whole")
-    return [text];
+    return [text2];
   if (area.kind === "tag")
-    return [...text.matchAll(new RegExp(`<${escape2(area.tag)}(?:\\s[^>]*)?>([\\s\\S]*?)</${escape2(area.tag)}>`, "gi"))].map((m) => m[1]).reverse();
-  return [...text.matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)```/g)].filter((m) => !area.lang || m[1].toLowerCase() === area.lang.toLowerCase()).map((m) => m[2]).reverse();
+    return [...text2.matchAll(new RegExp(`<${escape2(area.tag)}(?:\\s[^>]*)?>([\\s\\S]*?)</${escape2(area.tag)}>`, "gi"))].map((m) => m[1]).reverse();
+  return [...text2.matchAll(/```([\w-]*)[^\n]*\n([\s\S]*?)```/g)].filter((m) => !area.lang || m[1].toLowerCase() === area.lang.toLowerCase()).map((m) => m[2]).reverse();
 }
-function plain4(text) {
-  return text.replace(/<[^>]{0,200}>/g, " ").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim().replace(/^[:\-\u2013\u2014|]\s*/, "").slice(0, 300);
+function plain4(text2) {
+  return text2.replace(/<[^>]{0,200}>/g, " ").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim().replace(/^[:\-\u2013\u2014|]\s*/, "").slice(0, 300);
 }
 function jsonPath(value, path) {
   let current = value;
@@ -4946,12 +5066,12 @@ function jsonPath(value, path) {
   }
   return current;
 }
-function pipeField(text, label) {
-  for (const line of text.split(`
+function pipeField(text2, label) {
+  for (const line3 of text2.split(`
 `)) {
-    if ((line.match(/\|/g)?.length ?? 0) < 2)
+    if ((line3.match(/\|/g)?.length ?? 0) < 2)
       continue;
-    for (const piece of line.replace(/^[\s\[(]+|[\s\])]+$/g, "").split("|")) {
+    for (const piece of line3.replace(/^[\s\[(]+|[\s\])]+$/g, "").split("|")) {
       const m = new RegExp(`^[^\\p{L}\\p{N}]*${escape2(label)}\\b\\s*(?::|\uFF1A|=|-|\u2013|\u2014)?\\s*(.+)$`, "iu").exec(piece.trim());
       if (m && plain4(m[1]))
         return plain4(m[1]);
@@ -4967,9 +5087,9 @@ function readField(field, raw, variables) {
   }
   for (const part of areas(reply, from.region)) {
     if (from.kind === "line") {
-      const line = new RegExp(`^[\\s>*_\\-\u2022|#]*(?:\\*\\*|__)?${escape2(from.label)}(?:\\*\\*|__)?\\s*(?::|\uFF1A|=|-|\u2013|\u2014)\\s*(.+)$`, "im").exec(part);
-      if (line && plain4(line[1]))
-        return plain4(line[1]);
+      const line3 = new RegExp(`^[\\s>*_\\-\u2022|#]*(?:\\*\\*|__)?${escape2(from.label)}(?:\\*\\*|__)?\\s*(?::|\uFF1A|=|-|\u2013|\u2014)\\s*(.+)$`, "im").exec(part);
+      if (line3 && plain4(line3[1]))
+        return plain4(line3[1]);
       const part2 = pipeField(part, from.label);
       if (part2)
         return part2;
@@ -5070,15 +5190,15 @@ var GUESS = [
   { name: "location", type: "text", attributes: ["location", "place"], labels: ["Location", "Place", "Setting"] },
   { name: "present", type: "list", attributes: ["present", "characters"], labels: ["Present", "Characters present", "Characters", "Cast", "Who is here"] }
 ];
-function wrapping(text, at) {
+function wrapping(text2, at) {
   const open = /<([A-Za-z][\w:.-]{0,40})(?:\s[^>]*)?>/g;
   let best = null;
-  for (const m of text.matchAll(open)) {
+  for (const m of text2.matchAll(open)) {
     if (m.index >= at)
       break;
     if (m[0].endsWith("/>"))
       continue;
-    const close = text.indexOf(`</${m[1]}>`, m.index + m[0].length);
+    const close = text2.indexOf(`</${m[1]}>`, m.index + m[0].length);
     if (close > at && TAG.test(m[1]))
       best = { tag: m[1], start: m.index };
   }
@@ -5099,8 +5219,8 @@ function guessRecipe(replies) {
       }
     }
     for (const label of want.labels) {
-      const line = new RegExp(`^[\\s>*_\\-\u2022|#]*(?:\\*\\*|__)?${escape2(label)}(?:\\*\\*|__)?\\s*[:\uFF1A]`, "gim");
-      for (const m of newest.matchAll(line)) {
+      const line3 = new RegExp(`^[\\s>*_\\-\u2022|#]*(?:\\*\\*|__)?${escape2(label)}(?:\\*\\*|__)?\\s*[:\uFF1A]`, "gim");
+      for (const m of newest.matchAll(line3)) {
         const tag = wrapping(newest, m.index);
         candidates.push({ kind: "line", label, region: tag ? { kind: "tag", tag } : { kind: "whole" } });
       }
@@ -5115,8 +5235,8 @@ function guessRecipe(replies) {
       const wrap = wrapping(newest, at), name = newest.slice(at + 1, at + 1 + tag.length);
       candidates.push({ kind: "tag", tag: name, region: wrap ? { kind: "tag", tag: wrap } : { kind: "whole" } });
     }
-    for (const source of candidates) {
-      const field = { name: want.name, type: want.type, source };
+    for (const source2 of candidates) {
+      const field = { name: want.name, type: want.type, source: source2 };
       if (sample.every((reply) => {
         const v = readField(field, reply, {});
         return v !== undefined && fits(field.type, v);
@@ -5134,7 +5254,7 @@ function guessRecipe(replies) {
 }
 
 // src/types.ts
-var VERSION = "0.42.0";
+var VERSION = "0.42.1";
 var MAX_VERSIONS = 16;
 var QUICK_LOG = 40;
 var TALK_LIMITS = { message: 1000, ideas: 3000, lines: 40, notes: 8, note: 200 };
@@ -5253,17 +5373,17 @@ function validPreferences(value) {
 }
 function withOwnWords(notebook, value, ideas) {
   const squash = (s) => s.replace(/\s+/g, " ").trim();
-  const source = squash(ideas).toLowerCase(), own = new Map;
+  const source2 = squash(ideas).toLowerCase(), own = new Map;
   for (const item of Array.isArray(value) ? value : []) {
     const r = record9(item), from = typeof r.from === "string" ? squash(r.from).slice(0, 3000) : "";
-    if (typeof r.person === "string" && from.length >= 10 && source.includes(from.toLowerCase()))
+    if (typeof r.person === "string" && from.length >= 10 && source2.includes(from.toLowerCase()))
       own.set(r.person, from);
   }
   return own.size ? { ...notebook, people: notebook.people.map((p) => own.has(p.id) ? { ...p, own: own.get(p.id) } : p) } : notebook;
 }
 function samePlace(a, b) {
-  const words = (s) => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at"].includes(w)));
-  const x = words(a), y = words(b);
+  const words4 = (s) => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at"].includes(w)));
+  const x = words4(a), y = words4(b);
   if (!x.size || !y.size)
     return a.trim().toLowerCase() === b.trim().toLowerCase();
   const [small, big] = x.size <= y.size ? [x, y] : [y, x];
@@ -5289,10 +5409,10 @@ var SOFT_RANK = ["A problem was solved too easily", "A new problem came up", "A 
 var SOMETHING_NEW = "Something new happened in the story";
 var FOLLOWED = "You followed something that came up";
 function storyRules(previous, revised, round, pace, prefs, checkup = false) {
-  if (previous && prefs.planner === "preset")
-    return revised;
   if (!previous)
     revised = firstMystery(revised, prefs, round);
+  if (prefs.planner === "preset")
+    return revised;
   if (round === 1) {
     const problems = [
       ...paceProblems(previous, revised, pace),
@@ -5345,11 +5465,11 @@ function prune(versions) {
 }
 var plainSetting = (v, max) => typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, max) : "";
 function validSettings(value) {
-  const v = record9(value), every = Number(v.every), tokens = Number(v.maxOutputTokens), quick = record9(v.quick);
+  const v = record9(value), every = Number(v.every), tokens2 = Number(v.maxOutputTokens), quick = record9(v.quick);
   return {
     connectionId: typeof v.connectionId === "string" ? v.connectionId : "",
     backupId: typeof v.backupId === "string" && v.backupId !== v.connectionId ? v.backupId.slice(0, 120) : "",
-    maxOutputTokens: [8000, 16000, 32000, 64000].includes(tokens) ? tokens : DEFAULT_SETTINGS.maxOutputTokens,
+    maxOutputTokens: [8000, 16000, 32000, 64000].includes(tokens2) ? tokens2 : DEFAULT_SETTINGS.maxOutputTokens,
     reasoningMode: ["inherit", "off", "low"].includes(v.reasoningMode) ? v.reasoningMode : "inherit",
     checkupReasoning: ["inherit", "off", "low"].includes(v.checkupReasoning) ? v.checkupReasoning : DEFAULT_SETTINGS.checkupReasoning,
     checkupConnectionId: typeof v.checkupConnectionId === "string" ? v.checkupConnectionId : "",
@@ -5499,13 +5619,13 @@ class NotebookController {
     const checks = checkRecipe(state.recipe, replies, variables);
     const values = readTracker(state.recipe, checks, replies, variables);
     const types = Object.fromEntries(state.recipe.fields.map((f) => [f.name, f.type]));
-    const { clock, sources } = liveClock(version.notebook.clock, values, types);
+    const { clock: clock2, sources } = liveClock(version.notebook.clock, values, types);
     state.checks = checks;
-    const now = absoluteHours(clock), settings = await this.settings();
+    const now = absoluteHours(clock2), settings = await this.settings();
     const skipped = new Set(state.intimate);
     const counted = turns.filter((t, i) => t.role === "assistant" && !t.ooc && !skipped.has(prints[i])).length;
-    const moment = { hours: now, reply: counted, waits: waitsFor(settings.wait, state.pace) };
-    return { state, turns, prints, index, matched, version, replies, values, types, clock, sources, now, moment, text: replies[0] ? trackerText(state.recipe, replies[0]) : "" };
+    const moment2 = { hours: now, reply: counted, waits: waitsFor(settings.wait, state.pace) };
+    return { state, turns, prints, index, matched, version, replies, values, types, clock: clock2, sources, now, moment: moment2, text: replies[0] ? trackerText(state.recipe, replies[0]) : "" };
   }
   fullVersion(live) {
     for (let i = live.index;i >= 0; i--) {
@@ -5535,8 +5655,8 @@ class NotebookController {
   learnTracker(state, turns) {
     const found = guessRecipe(this.trackerSamples(turns, state.chatId));
     const broken = new Set(state.checks.filter((c) => c.status === "unavailable").map((c) => c.name));
-    const covers = (name) => found.fields.some((g) => g.name === name || name === "datetime" && (g.name === "date" || g.name === "time"));
-    const kept = state.recipe.fields.filter((f) => !broken.has(f.name) || !covers(f.name));
+    const covers2 = (name) => found.fields.some((g) => g.name === name || name === "datetime" && (g.name === "date" || g.name === "time"));
+    const kept = state.recipe.fields.filter((f) => !broken.has(f.name) || !covers2(f.name));
     const have = new Set(kept.map((f) => f.name)), time = have.has("datetime");
     const extra = found.fields.filter((f) => !have.has(f.name) && !(time && (f.name === "date" || f.name === "time")));
     if (!extra.length)
@@ -5574,8 +5694,8 @@ class NotebookController {
       lap("chat info");
       const state = await this.load(chatId) ?? this.blank(chatId);
       lap("loading the notebook");
-      const readable = info.supported && this.api.permissions.has("chats") && this.api.permissions.has("chat_mutation");
-      const messages = readable ? await this.api.chat.getMessages(chatId) : null;
+      const readable2 = info.supported && this.api.permissions.has("chats") && this.api.permissions.has("chat_mutation");
+      const messages = readable2 ? await this.api.chat.getMessages(chatId) : null;
       lap("reading messages");
       const live = messages && state.versions.length ? await this.live(state, messages) : null;
       lap("reading the story");
@@ -5583,7 +5703,7 @@ class NotebookController {
       const notebook = live?.version.notebook ?? null;
       const settings = await this.settings();
       const mem = state.enabled ? this.memoryView(chatId) : null;
-      const offer = live && state.enabled && state.job?.status !== "running" && !state.skipHours && !state.intimateNow && !this.reworking(state, live) ? skipOffer(live.version.notebook, live.moment, live.clock, state.skipDismissedAt) : null;
+      const offer = live && state.preferences.planner !== "preset" && state.enabled && state.job?.status !== "running" && !state.skipHours && !state.intimateNow && !this.reworking(state, live) ? skipOffer(live.version.notebook, live.moment, live.clock, state.skipDismissedAt) : null;
       const lastTurn = live ? [...live.turns].reverse().find((t) => t.role === "assistant" && !t.ooc) : undefined;
       const tome = live && notebook && state.enabled && lastTurn ? buildTome({
         messageId: lastTurn.id,
@@ -5645,7 +5765,7 @@ class NotebookController {
         recap: notebook?.recap ?? "",
         mystery: mysteryView(notebook?.mystery),
         canUndo: this.undoable(state) !== null,
-        spent: !!notebook && !storyLeft(notebook),
+        spent: state.preferences.planner !== "preset" && !!notebook && !storyLeft(notebook),
         memory: mem,
         skipOffer: offer,
         tome: tome && state.pushed && live && state.pushed.player === [...live.turns].reverse().find((t) => t.role === "user")?.id ? { ...tome, push: { look: state.pushed.look, ...state.pushed.landed !== undefined ? { landed: state.pushed.landed } : {}, ...state.pushed.ready ? { ready: true } : {}, ...state.pushed.failed ? { failed: true } : {} } } : tome
@@ -5659,8 +5779,8 @@ class NotebookController {
     } catch {
       return [];
     }
-    const ids = [...new Set(paths.map((p) => /([\w-]{1,120})\.json$/.exec(p)?.[1]).filter((x) => !!x))];
-    const found = await Promise.all(ids.slice(0, 200).map(async (chatId) => {
+    const ids3 = [...new Set(paths.map((p) => /([\w-]{1,120})\.json$/.exec(p)?.[1]).filter((x) => !!x))];
+    const found = await Promise.all(ids3.slice(0, 200).map(async (chatId) => {
       try {
         const state = await this.load(chatId);
         if (!state?.versions.length)
@@ -5719,8 +5839,8 @@ class NotebookController {
     this.timingWrites = this.timingWrites.then(async () => {
       try {
         const saved = await this.api.userStorage.getJson("timing.json", { fallback: [], userId: this.userId });
-        const list = Array.isArray(saved) ? saved : [];
-        await this.api.userStorage.setJson("timing.json", [...list, { ...entry, version: VERSION }].slice(-60), { userId: this.userId });
+        const list2 = Array.isArray(saved) ? saved : [];
+        await this.api.userStorage.setJson("timing.json", [...list2, { ...entry, version: VERSION }].slice(-60), { userId: this.userId });
       } catch {}
     });
     return this.timingWrites;
@@ -5815,7 +5935,7 @@ class NotebookController {
     try {
       const meta = record9((await this.api.chats.get(chatId, this.userId))?.metadata);
       if (Array.isArray(meta.chat_world_book_ids))
-        books.push(...meta.chat_world_book_ids.filter((id) => typeof id === "string"));
+        books.push(...meta.chat_world_book_ids.filter((id2) => typeof id2 === "string"));
     } catch {}
     const out = [];
     for (const bookId of [...new Set(books)].slice(0, 8)) {
@@ -5838,13 +5958,13 @@ class NotebookController {
     return this.api.permissions.has("memories") && !!this.api.memories?.cortex;
   }
   async cortex(chatId, queryText, topK, exclude, ms = 8000) {
-    const text = queryText.replace(/\s+/g, " ").trim().slice(-2000);
-    if (!text || !this.memoriesReady())
+    const text2 = queryText.replace(/\s+/g, " ").trim().slice(-2000);
+    if (!text2 || !this.memoriesReady())
       return null;
     let timer;
     try {
       return await Promise.race([
-        this.api.memories.cortex.query({ chatId, queryText: text, topK, includeConsolidations: true, includeRelationships: true, ...exclude ? { excludeMessageIds: [exclude] } : {}, ...this.userId ? { userId: this.userId } : {} }),
+        this.api.memories.cortex.query({ chatId, queryText: text2, topK, includeConsolidations: true, includeRelationships: true, ...exclude ? { excludeMessageIds: [exclude] } : {}, ...this.userId ? { userId: this.userId } : {} }),
         new Promise((resolve) => {
           timer = setTimeout(() => resolve(null), ms);
         })
@@ -5907,9 +6027,9 @@ class NotebookController {
     const entries = await this.loreEntries(chatId, characterId);
     if (!entries.length)
       return NO_LORE;
-    let active = new Set;
+    let active2 = new Set;
     try {
-      active = new Set((await this.api.world_books.getActivated(chatId, this.userId)).map((e) => e.id));
+      active2 = new Set((await this.api.world_books.getActivated(chatId, this.userId)).map((e) => e.id));
     } catch {}
     let meaning;
     const index = this.meaning();
@@ -5919,7 +6039,7 @@ class NotebookController {
       } catch {
         meaning = undefined;
       }
-    return pickLore(entries, focus, active, room, meaning?.size ? meaning : undefined);
+    return pickLore(entries, focus, active2, room, meaning?.size ? meaning : undefined);
   }
   async loreFor(chatId, chat, notebook) {
     try {
@@ -6022,10 +6142,10 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
             for (const [i, part] of plan.earlier.entries()) {
               await this.progress(chatId, job, `Reading the story so far (${i + 1} of ${plan.earlier.length})`);
               storySoFar = await askJson(traced, digestMessages({ character, persona, part: i + 1, parts: plan.earlier.length, record: storySoFar, chat: part }), (value) => {
-                const text = plainBlock(record9(value).record, 12000);
-                if (!text)
+                const text2 = plainBlock(record9(value).record, 12000);
+                if (!text2)
                   throw new NotebookError('"record" is empty. Write the story so far as plain text.');
-                return text;
+                return text2;
               }, signal, this.traces.get(job.id)?.sentBack);
             }
             await this.progress(chatId, job, "Writing the notebook");
@@ -6034,10 +6154,17 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           const material = await this.material(chatId, info.characterId, messages, plan.recent, storySoFar, ideas);
           let round = 0;
           const { mystery: wantsMystery, ...withoutMystery } = state.preferences;
-          const result = await askJson(traced, creationMessages(material, state.preferences, ideas, pin), (value) => {
+          const preset = state.preferences.planner === "preset";
+          const preferences = preset && !(settings.quick.enabled && this.decisionsReady()) ? { ...state.preferences, happenings: false } : state.preferences;
+          const result = await askJson(traced, creationMessages(material, preferences, ideas, pin), (value) => {
             round++;
             const output = record9(value);
             const first = validateNotebook(tidyNotebook(output.notebook));
+            if (preset) {
+              if (first.happenings)
+                first.happenings = happeningsOn(preferences) ? mergeHappenings(undefined, first.happenings, first.threads) : undefined;
+              this.traces.get(job.id)?.happenings(happeningsOn(preferences) ? happeningsNeeded() : null, record9(output.notebook).happenings, readyCount(first.happenings));
+            }
             const ruled = withOwnWords(storyRules(null, first, round, {}, withoutMystery), output.playerPeople, ideas);
             const notes = pin ? (Array.isArray(output.notes) ? output.notes : []).map((n) => plain3(n, TALK_LIMITS.note)).filter(Boolean).slice(0, 4) : [];
             return { notebook: withoutTimes(ruled), recipe: validateRecipe(output.tracker).recipe, notes };
@@ -6062,7 +6189,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
               mysteryMissed = true;
             }
           }
-          result.notebook = openArc(result.notebook, "story");
+          if (!preset)
+            result.notebook = openArc(result.notebook, "story");
           await this.serial(chatId, async () => {
             const current = await this.load(chatId) ?? state;
             if (current.job?.id !== job.id)
@@ -6079,13 +6207,13 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
             } catch {}
             const checks = checkRecipe(learned, replies, variables), values = readTracker(learned, checks, replies, variables);
             const types = Object.fromEntries(learned.fields.map((f) => [f.name, f.type]));
-            const { clock } = liveClock(result.notebook.clock, values, types);
-            const notebook = stamp({ ...result.notebook, clock }, { hours: absoluteHours(clock), reply: storyReplies(this.turns(current.recipe, messages)).length });
+            const { clock: clock2 } = liveClock(result.notebook.clock, values, types);
+            const notebook = stamp({ ...result.notebook, clock: clock2 }, { hours: absoluteHours(clock2), reply: storyReplies(this.turns(current.recipe, messages)).length });
             const covered = await fingerprints(conversation(messages));
             current.versions = [{ notebook, covered, at: Date.now(), reason: "Notebook written", ...values.location ? { location: values.location } : {} }];
             if (pin) {
               const texts = result.notes.length ? result.notes : [plain3(ideas, TALK_LIMITS.note)];
-              current.notes = [...current.notes, ...texts.map((text) => ({ id: uuid(), text, at: Date.now() }))].slice(-TALK_LIMITS.notes);
+              current.notes = [...current.notes, ...texts.map((text2) => ({ id: uuid(), text: text2, at: Date.now() }))].slice(-TALK_LIMITS.notes);
             }
             current.checks = checks;
             current.enabled = true;
@@ -6195,14 +6323,26 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           let revised = validateNotebook(tidyNotebook(proposed, base.notebook));
           const rules = { speedUps: Object.fromEntries(Object.entries(record9(output.speedUps)).map(([k, v]) => [k, typeof v === "string" ? v : ""])) };
           revised = storyRules(base.notebook, revised, round, rules, state.preferences, true);
+          if (state.preferences.planner === "preset") {
+            const before = base.notebook;
+            const grown = new Set(before.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
+            revised = { ...revised, arc: before.arc, beats: before.beats, seeds: before.seeds, threads: revised.threads.map((t) => {
+              const old = before.threads.find((o) => o.id === t.id);
+              if (!old || grown.has(t.id))
+                return t;
+              return { ...old, status: t.status, closedReason: t.closedReason, people: t.people };
+            }) };
+          }
           let merged = mergeRevision(base.notebook, revised, live.moment);
-          if (isNewArc(base.notebook, merged))
+          if (state.preferences.planner !== "preset" && isNewArc(base.notebook, merged))
             merged = openArc(merged, "chapter");
+          const asked2 = happeningsOn(input.preferences) ? happeningsNeeded(base.notebook.happenings) : null;
+          this.traces.get(job.id)?.happenings(asked2, record9(output.notebook ?? output.changes).happenings, readyCount(merged.happenings));
           if (state.preferences.planner !== "preset")
             merged = settleAlone(merged, live.moment, this.random);
           if (absoluteHours(liveClock(merged.clock, live.values, live.types).clock) < absoluteHours(live.clock))
             merged = { ...merged, clock: live.clock };
-          return { notebook: merged, recipe: output.tracker ? validateRecipe(output.tracker).recipe : null, early: earlySteps(base.notebook, merged, live.moment) };
+          return { notebook: merged, recipe: output.tracker ? validateRecipe(output.tracker).recipe : null, early: state.preferences.planner === "preset" ? 0 : earlySteps(base.notebook, merged, live.moment) };
         }, signal, this.traces.get(job.id)?.sentBack);
         await this.serial(chatId, async () => {
           const current = await this.load(chatId);
@@ -6220,12 +6360,12 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           else
             this.learnTracker(current, live.turns);
           const types = Object.fromEntries(current.recipe.fields.map((f) => [f.name, f.type]));
-          const { clock } = liveClock(result.notebook.clock, live.values, types);
+          const { clock: clock2 } = liveClock(result.notebook.clock, live.values, types);
           const newest = current.versions.at(-1);
           const written = newest && newest.covered.length > read.length && covers(read, newest.covered) ? carryProgress(result.notebook, newest.notebook) : result.notebook;
           if (current.growing && following.includes(current.growing))
             current.growing = undefined;
-          const version = { notebook: { ...written, clock }, covered: read, at: Date.now(), reason, ...live.values.location ? { location: live.values.location } : {} };
+          const version = { notebook: { ...written, clock: clock2 }, covered: read, at: Date.now(), reason, ...live.values.location ? { location: live.values.location } : {} };
           const kept = current.versions.filter((v, i) => i === 0 || covers(v.covered, read));
           current.versions = prune([...kept, version].filter((v, i, all) => all.indexOf(v) === i));
           current.needsCheck = "";
@@ -6251,8 +6391,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     })());
     return job;
   }
-  async talk(chatId, text, keep) {
-    const message = typeof text === "string" ? text.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim() : "";
+  async talk(chatId, text2, keep) {
+    const message = typeof text2 === "string" ? text2.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim() : "";
     if (!message)
       throw new Error("Write something for Grimoire first.");
     if (message.length > TALK_LIMITS.message)
@@ -6271,7 +6411,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     return this.startTalk(chatId, PUSH_LABELS[kind], false, kind);
   }
   async addMystery(chatId, aboutInput = "") {
-    const about = typeof aboutInput === "string" ? aboutInput.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300) : "";
+    const about2 = typeof aboutInput === "string" ? aboutInput.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 300) : "";
     const state = await this.serial(chatId, () => this.load(chatId));
     const notebook = state?.versions.at(-1)?.notebook;
     if (!notebook)
@@ -6280,7 +6420,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       throw new Error("This story already has a mystery. It stays until it is solved.");
     if (state.preferences.planner === "preset")
       throw new Error("In this chat your preset plans the story, so Grimoire can\u2019t run a mystery here. Switch \u201CWho plans the story\u201D back to Grimoire to add one.");
-    return this.startTalk(chatId, about ? `${PUSH_LABELS.mystery}: ${about}` : PUSH_LABELS.mystery, false, "mystery");
+    return this.startTalk(chatId, about2 ? `${PUSH_LABELS.mystery}: ${about2}` : PUSH_LABELS.mystery, false, "mystery");
   }
   startTalk(chatId, message, keep, push) {
     return this.serial(chatId, async () => {
@@ -6300,7 +6440,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       this.changed();
       const base = live.version, read = live.prints.slice();
       const open = push ? state.talk.slice(-1) : openExchange(state.talk), earlier = state.talk.slice(0, state.talk.length - open.length).slice(-6);
-      const pinning = open.some((line) => line.from === "you" && line.keep);
+      const pinning = open.some((line3) => line3.from === "you" && line3.keep);
       const input = {
         notebook: base.notebook,
         preferences: state.preferences,
@@ -6322,16 +6462,16 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           const result = await askJson(traced, talkMessages(input), (value) => {
             round++;
             const output = record9(value);
-            const asked = !push && output.ask === true && !input.mustAct;
-            const kind = push ?? (!asked && output.push && PUSH_KINDS.includes(output.pushKind) ? output.pushKind : null);
+            const asked2 = !push && output.ask === true && !input.mustAct;
+            const kind = push ?? (state.preferences.planner !== "preset" && !asked2 && output.push && PUSH_KINDS.includes(output.pushKind) ? output.pushKind : null);
             const reply = kind ? pushReply(kind, 0) : plainBlock(output.reply, 600);
             if (!reply)
               throw new NotebookError('"reply" is empty. Answer the player in one or two short sentences.');
             const changes = kind === "mystery" && output.mystery && !record9(output.changes).mystery ? { ...record9(output.changes), mystery: output.mystery } : output.changes;
-            const proposed = asked ? null : applyChanges(base.notebook, changes) ?? (output.notebook && typeof output.notebook === "object" ? output.notebook : null);
+            const proposed = asked2 ? null : applyChanges(base.notebook, changes) ?? (output.notebook && typeof output.notebook === "object" ? output.notebook : null);
             if (kind && !proposed)
               throw new NotebookError(kind === "mystery" ? 'Return "changes" with "mystery", its thread, and any new people.' : 'Return "changes" and "push".');
-            let notebook = null, skip = 0, { moment, clock } = live;
+            let notebook = null, skip = 0, moment2 = live.moment, clock2 = live.clock;
             if (proposed) {
               let revised = validateNotebook(tidyNotebook(proposed, base.notebook));
               if (kind === "mystery") {
@@ -6353,50 +6493,50 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
                 skip = Math.min(720, Math.max(0, Math.round(Number(output.skipHours) || 0)));
               if (skip) {
                 const moved = advanceClock(live.clock, skip);
-                clock = { day: live.sources.day === "tracker" ? live.clock.day : moved.day, hour: live.sources.hour === "tracker" ? live.clock.hour : moved.hour, label: "" };
-                moment = { ...live.moment, hours: absoluteHours(clock) };
+                clock2 = { day: live.sources.day === "tracker" ? live.clock.day : moved.day, hour: live.sources.hour === "tracker" ? live.clock.hour : moved.hour, label: "" };
+                moment2 = { ...live.moment, hours: absoluteHours(clock2) };
               }
-              notebook = { ...mergeRevision(base.notebook, revised, moment, { newMystery: kind === "mystery" }), ...skip ? { clock } : {} };
+              notebook = { ...mergeRevision(base.notebook, revised, moment2, { newMystery: kind === "mystery" }), ...skip ? { clock: clock2 } : {} };
               if (isNewArc(base.notebook, notebook))
                 notebook = openArc(notebook, "chapter");
             }
-            return { reply: kind ? pushReply(kind, skip) : reply, asked, notebook, kind, skip, note: !asked && pinning ? plain3(output.note, TALK_LIMITS.note) : "" };
+            return { reply: kind ? pushReply(kind, skip) : reply, asked: asked2, notebook, kind, skip, note: !asked2 && pinning ? plain3(output.note, TALK_LIMITS.note) : "" };
           }, signal, this.traces.get(job.id)?.sentBack);
           await this.serial(chatId, async () => {
             const current = await this.load(chatId);
             if (!current || current.job?.id !== job.id)
               return;
             const prints = await fingerprints(conversation(await this.api.chat.getMessages(chatId)));
-            const line = { from: "grimoire", text: result.reply, at: Date.now(), ...result.asked ? { asked: true } : {} };
-            const fits = covers(read, prints);
-            if (result.notebook && fits) {
+            const line3 = { from: "grimoire", text: result.reply, at: Date.now(), ...result.asked ? { asked: true } : {} };
+            const fits2 = covers(read, prints);
+            if (result.notebook && fits2) {
               const changes = describeChanges(base.notebook, result.notebook);
-              line.changes = changes;
+              line3.changes = changes;
               if (changes.length || result.kind) {
                 const at = Date.now();
                 const kept = current.versions.filter((v, i) => i === 0 || covers(v.covered, read));
                 current.versions = prune([...kept, { notebook: result.notebook, covered: read, at, reason: result.kind === "chapter" ? CHAPTER_REASON : result.kind === "mystery" ? MYSTERY_REASON : result.kind ? PUSH_REASON : TALK_REASON, ...live.values.location ? { location: live.values.location } : {} }]);
-                line.versionAt = at;
+                line3.versionAt = at;
                 if (result.skip) {
                   current.skipHours = (current.skipHours || 0) + result.skip;
                   current.skipTurn = live.turns.length;
-                  line.skipHours = result.skip;
+                  line3.skipHours = result.skip;
                 }
               }
             } else if (!result.asked)
-              line.changes = [];
-            if (result.notebook && !fits)
-              line.text = result.kind ? "The chat changed while I was working, so nothing was set in motion. Try again." : `${line.text} The chat changed while I was thinking, so I left the plans as they were. Tell me again and I will apply it.`;
+              line3.changes = [];
+            if (result.notebook && !fits2)
+              line3.text = result.kind ? "The chat changed while I was working, so nothing was set in motion. Try again." : `${line3.text} The chat changed while I was thinking, so I left the plans as they were. Tell me again and I will apply it.`;
             if (!result.asked && pinning) {
               const fallback = open.filter((l) => l.from === "you" && l.keep).at(-1)?.text ?? "";
-              const text = result.note || plain3(fallback, TALK_LIMITS.note);
-              if (text) {
-                const note = { id: uuid(), text, at: Date.now() };
+              const text2 = result.note || plain3(fallback, TALK_LIMITS.note);
+              if (text2) {
+                const note = { id: uuid(), text: text2, at: Date.now() };
                 current.notes = [...current.notes, note].slice(-TALK_LIMITS.notes);
-                line.noteId = note.id;
+                line3.noteId = note.id;
               }
             }
-            current.talk = [...current.talk, line].slice(-TALK_LIMITS.lines);
+            current.talk = [...current.talk, line3].slice(-TALK_LIMITS.lines);
             current.job = { ...job, status: "complete", label: result.kind === "chapter" ? CHAPTER_DONE : result.kind ? "Something is in motion" : "Grimoire answered" };
             await this.save(current);
           });
@@ -6412,9 +6552,9 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     });
   }
   undoable(state) {
-    const line = [...state.talk].reverse().find((l) => l.from === "grimoire" && !l.asked);
+    const line3 = [...state.talk].reverse().find((l) => l.from === "grimoire" && !l.asked);
     const last = state.versions.at(-1);
-    return line?.versionAt && !line.undone && [TALK_REASON, PUSH_REASON, CHAPTER_REASON].includes(last?.reason ?? "") && last.at === line.versionAt ? line : null;
+    return line3?.versionAt && !line3.undone && [TALK_REASON, PUSH_REASON, CHAPTER_REASON].includes(last?.reason ?? "") && last.at === line3.versionAt ? line3 : null;
   }
   async undoTalk(chatId) {
     return this.serial(chatId, async () => {
@@ -6423,15 +6563,15 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
         return;
       if (this.running.has(chatId))
         throw new Error("Wait for Grimoire to finish first.");
-      const line = state ? this.undoable(state) : null;
-      if (!line)
+      const line3 = state ? this.undoable(state) : null;
+      if (!line3)
         throw new Error("There is nothing to undo. The story has moved on since then.");
       state.versions = state.versions.slice(0, -1);
-      if (line.noteId)
-        state.notes = state.notes.filter((n) => n.id !== line.noteId);
-      if (line.skipHours)
-        state.skipHours = Math.max(0, (state.skipHours || 0) - line.skipHours);
-      line.undone = true;
+      if (line3.noteId)
+        state.notes = state.notes.filter((n) => n.id !== line3.noteId);
+      if (line3.skipHours)
+        state.skipHours = Math.max(0, (state.skipHours || 0) - line3.skipHours);
+      line3.undone = true;
       state.talk = [...state.talk, { from: "grimoire", text: "Undone. The plans are back the way they were.", at: Date.now(), changes: [] }].slice(-TALK_LIMITS.lines);
       await this.save(state);
     });
@@ -6491,6 +6631,16 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       if (planner === "preset" && state.versions.at(-1)?.notebook.mystery?.status === "open")
         throw new Error("This story has a mystery under way, which needs Grimoire planning. It can switch once the mystery ends.");
       state.preferences = validPreferences({ ...state.preferences, planner: planner === "preset" ? "preset" : "grimoire" });
+      if (planner === "preset") {
+        state.replan = false;
+        state.paceSignals = [];
+        state.staged = undefined;
+        state.resync = null;
+        state.held = [];
+        state.open = [];
+        state.missed = [];
+        state.blocked = [];
+      }
       await this.save(state);
       this.changed();
       return state.preferences;
@@ -6551,8 +6701,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       return state.pace;
     });
   }
-  async skipTime(chatId, amount, unit) {
-    const hours = durationHours(Number(amount), String(unit));
+  async skipTime(chatId, amount, unit2) {
+    const hours = durationHours(Number(amount), String(unit2));
     return this.serial(chatId, async () => {
       const state = await this.load(chatId);
       if (!state?.versions.length || !state.enabled)
@@ -6563,8 +6713,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       if (!live)
         throw new Error("Write a notebook for this chat first.");
       const moved = advanceClock(live.version.notebook.clock, hours);
-      const clock = { day: live.sources.day === "tracker" ? live.version.notebook.clock.day : moved.day, hour: live.sources.hour === "tracker" ? live.version.notebook.clock.hour : moved.hour, label: "" };
-      state.versions.push({ ...live.version, notebook: { ...live.version.notebook, clock }, covered: live.prints, at: Date.now(), reason: "Time skip" });
+      const clock2 = { day: live.sources.day === "tracker" ? live.version.notebook.clock.day : moved.day, hour: live.sources.hour === "tracker" ? live.version.notebook.clock.hour : moved.hour, label: "" };
+      state.versions.push({ ...live.version, notebook: { ...live.version.notebook, clock: clock2 }, covered: live.prints, at: Date.now(), reason: "Time skip" });
       state.versions = prune(state.versions);
       state.skipHours = (state.skipHours || 0) + hours;
       state.skipTurn = live.turns.length;
@@ -6628,12 +6778,12 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const settings = await this.settings();
       const intimate = state.intimateNow && settings.intimate === "protect" && live.turns.at(-1)?.role === "user";
       const goon = !!state.preferences.goon, scene = goon && state.intimateNow && settings.intimate === "allow";
-      const reply = live.moment.reply ?? 0, ready = state.staged;
-      const staged = ready && reply - ready.reply <= STAGE_FRESH && live.version.notebook.threads.some((t) => t.status === "open" && t.steps.some((s) => s.id === ready.step && s.status === "waiting")) ? { step: ready.step, look: ready.look } : undefined;
+      const reply = live.moment.reply ?? 0, ready2 = state.staged;
+      const staged = ready2 && reply - ready2.reply <= STAGE_FRESH && live.version.notebook.threads.some((t) => t.status === "open" && t.steps.some((s) => s.id === ready2.step && s.status === "waiting")) ? { step: ready2.step, look: ready2.look } : undefined;
       const away = awayPeople(live.version.notebook, state.seen, this.presentNow(live), live.moment).map((a) => a.person);
       const at = whereabouts(live.version.notebook.buildings ?? [], live.values.location, state.building);
       const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
-      return buildNote({ ...push ? { push } : {}, light: state.preferences.planner === "preset", intimate, ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: live.version.notebook, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: live.values.location, narrated: this.narrated(live), trackerPresent: this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
+      return buildNote({ ...push ? { push } : {}, light: state.preferences.planner === "preset", intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: live.version.notebook, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: live.values.location, narrated: this.narrated(live), trackerPresent: this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
     });
   }
   async macro(name, chatId) {
@@ -6646,17 +6796,19 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const live = await this.live(state, await this.api.chat.getMessages(chatId));
       if (!live)
         return "";
-      return name === "clock" ? describeClock(live.clock) : paceLine(state.pace, live.version.notebook);
+      if (name === "clock")
+        return describeClock(live.clock);
+      return state.preferences.planner === "preset" ? "" : paceLine(state.pace, live.version.notebook);
     });
   }
   async intercept(messages, context) {
     if (!["normal", "regenerate", "swipe"].includes(context.generationType) || !context.chatId)
       return messages;
-    const text = (m) => typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join(" ");
-    const typed = messages.some((m) => m.role === "user" && hasCodeword(text(m)));
+    const text2 = (m) => typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join(" ");
+    const typed = messages.some((m) => m.role === "user" && hasCodeword(text2(m)));
     if (typed)
       messages = messages.map((m) => {
-        if (m.role !== "user" || !hasCodeword(text(m)))
+        if (m.role !== "user" || !hasCodeword(text2(m)))
           return m;
         const clean = (t) => {
           const out = stripCodeword(t);
@@ -6845,33 +6997,33 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
   async memoryNote(chatId, messages, exclude) {
     if (!this.memoriesReady())
       return "";
-    const record = (to, found = 0) => {
+    const record10 = (to, found = 0) => {
       this.lastRecall.set(chatId, { at: Date.now(), found, to });
       this.changed();
     };
     if (!(await this.settings()).memories) {
-      record("off");
+      record10("off");
       return "";
     }
-    const text = (m) => typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join(" ");
-    const recent = messages.filter((m) => m.role !== "system").slice(-2).map(text).join(`
+    const text2 = (m) => typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join(" ");
+    const recent = messages.filter((m) => m.role !== "system").slice(-2).map(text2).join(`
 `);
     try {
       const recall = await this.recall(chatId, [recent], RECALL_ROOM.note, exclude, 6000);
       if (!recall.moments.length && !recall.arc) {
-        record("none");
+        record10("none");
         return "";
       }
-      if (alreadyInPrompt(recall, messages.map(text).join(`
+      if (alreadyInPrompt(recall, messages.map(text2).join(`
 `))) {
-        record("preset", recall.moments.length);
+        record10("preset", recall.moments.length);
         return "";
       }
-      record("note", recall.moments.length);
+      record10("note", recall.moments.length);
       return `
 ${recallNote(recall)}`;
     } catch {
-      record("error");
+      record10("error");
       return "";
     }
   }
@@ -6928,26 +7080,26 @@ ${recallNote(recall)}`;
       return;
     }
     const findTracker = !state.recipe.fields.length && !state.trackerTried && since >= 1 && this.trackerSamples(live.turns, chatId).length > 0;
-    const urgent = !(settings.quick.enabled && this.decisionsReady()) && since >= 2 && full.reason !== "Checking on an urgent development" && dueThreads(live.version.notebook, live.moment).some((d) => d.thread.speed === "urgent");
+    const urgent = state.preferences.planner !== "preset" && !(settings.quick.enabled && this.decisionsReady()) && since >= 2 && full.reason !== "Checking on an urgent development" && dueThreads(live.version.notebook, live.moment).some((d) => d.thread.speed === "urgent");
     const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
     const after = reply - since;
     const stirred = moved || jumped || !!state.queued || state.newFaceAt > after || state.quickLog.some((q) => q.reply > after && q.marked > 0);
-    const ready = watched ? stirred && since >= settings.every : true;
+    const ready2 = watched ? stirred && since >= settings.every : true;
     const queued = since >= (watched && state.queued === SOMETHING_NEW ? settings.every : CALM) ? state.queued : "";
     const stretch = watched ? Math.max(settings.every, QUIET_EVERY) : settings.every;
     const growing = state.growing && live.version.notebook.happenings?.some((h) => h.id === state.growing && h.status === "following") ? FOLLOWED : "";
     if (state.growing && !growing)
       state.growing = undefined;
-    const reason = state.needsCheck ? state.needsCheck.startsWith("The chat changed") ? "Caught up after the chat changed" : state.needsCheck : unmatched ? "The chat changed before the notebook was written" : extra ? extra : growing ? growing : queued ? queued : state.replan ? "The story ran ahead of its plan" : moved && ready ? "The scene moved" : jumped && ready ? "Time moved on" : findTracker ? "Looking for your preset\u2019s tracker" : urgent ? "Checking on an urgent development" : ready && watched ? "The story moved on" : since >= stretch ? `${since} replies since the last update` : "";
+    const reason = state.needsCheck ? state.needsCheck.startsWith("The chat changed") ? "Caught up after the chat changed" : state.needsCheck : unmatched ? "The chat changed before the notebook was written" : extra ? extra : growing ? growing : queued ? queued : state.replan ? "The story ran ahead of its plan" : moved && ready2 ? "The scene moved" : jumped && ready2 ? "Time moved on" : findTracker ? "Looking for your preset\u2019s tracker" : urgent ? "Checking on an urgent development" : ready2 && watched ? "The story moved on" : since >= stretch ? `${since} replies since the last update` : "";
     if (findTracker)
       state.trackerTried = true;
     await this.save(state);
     if (reason && settings.connectionId || reason && this.ask)
       await this.startCheckup(chatId, reason).catch(() => null);
   }
-  paceSignal(state, now, count) {
+  paceSignal(state, now, count4) {
     const reply = now.reply ?? 0;
-    state.paceSignals = [...state.paceSignals, ...Array.from({ length: Math.min(count, 3) }, () => reply)].slice(-12);
+    state.paceSignals = [...state.paceSignals, ...Array.from({ length: Math.min(count4, 3) }, () => reply)].slice(-12);
     const recent = state.paceSignals.filter((r) => r > reply - 10).length;
     const gap = now.waits?.steady ?? 15;
     if (!state.replan && recent >= 3 && (!state.replannedAt || reply - state.replannedAt >= gap))
@@ -6974,10 +7126,10 @@ ${recallNote(recall)}`;
       const reply = live.turns.at(-1), player = [...live.turns].reverse().find((t) => t.role === "user");
       const said = readable(splitOoc(player?.content ?? "").story, 2000);
       const around = happeningsOn(live.state.preferences);
-      const pick = around && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random) : null;
+      const pick2 = around && live.state.pace !== "quiet" && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random) : null;
       const plan = quickQuestions(live.version.notebook, live.moment, `${said}
 ${readable(reply.content, 8000)}
-${live.values.location ?? ""}`, light, { on: around, pick });
+${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
       const playerTurn = [...live.turns].reverse().find((t) => t.role === "user");
       const pushed = live.state.pushed?.player === playerTurn?.id ? live.state.pushed : undefined;
       if (pushed?.move)
@@ -6986,8 +7138,8 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
           instructions: `Does the latest reply bring in this development, or something very close to it? Development: ${pushed.move}`,
           criteria: { true: "Yes, it happens in the reply, in this form or close to it.", false: "No, the reply goes another way." }
         };
-      const replyNow = live.moment.reply ?? 0, ready = live.state.staged;
-      const stagedNow = ready && ready.reply <= replyNow && replyNow - ready.reply <= STAGE_FRESH ? ready : undefined;
+      const replyNow = live.moment.reply ?? 0, ready2 = live.state.staged;
+      const stagedNow = ready2 && ready2.reply <= replyNow && replyNow - ready2.reply <= STAGE_FRESH ? ready2 : undefined;
       const stagedKey = stagedNow ? Object.entries(plan.marks).find(([k, m]) => k.startsWith("due_") && m.kind === "step" && m.step === stagedNow.step)?.[0] : undefined;
       if (stagedKey)
         plan.questions[stagedKey] = { ...plan.questions[stagedKey], instructions: `${plan.questions[stagedKey].instructions} It was planned for this reply as: ${stagedNow.look.move}` };
@@ -6996,7 +7148,7 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
         result = await this.api.decisions.evaluate({
           ...settings.quick.connectionId ? { connection_id: settings.quick.connectionId } : {},
           ...settings.quick.model ? { model: settings.quick.model } : {},
-          state: quickState(live.version.notebook, live.clock, said, readable(reply.content, 8000)),
+          state: quickState(live.version.notebook, live.clock, said, readable(reply.content, 8000), pick2 || light ? live.values.location : undefined),
           questions: plan.questions,
           ...this.userId ? { userId: this.userId } : {}
         }, { signal: AbortSignal.timeout(35000) });
@@ -7027,12 +7179,19 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
           state.pushed = { ...state.pushed, landed: pushAnswer.noul >= 0.7 };
         if (result && covers(live.prints, now.prints)) {
           outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random);
-          if (pick && outcome.fits === pick.id && happeningsOn(state.preferences) && !outcome.intimate && !outcome.mysteryEnded && !outcome.revealed && !outcome.shifted && !outcome.followed && !this.reworking(state, now)) {
-            const nb = outcome.notebook, still = nb.happenings?.find((h) => h.id === pick.id)?.status === "ready";
-            const quiet = nb.rhythm === "calm" || nb.rhythm === "stalled", loudOk = !pick.loud || nb.rhythm === "stalled";
-            const busy = !light && (outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, { pace: state.pace, held: [...state.held, ...outcome.held], blocked: outcome.blocked, open: outcome.open, present: presentPeople(nb, this.narrated(now), this.listed(now)).map((p) => p.id) })));
-            if (still && quiet && loudOk && !busy) {
-              outcome.notebook = offerHappening(nb, pick.id, now.moment.reply ?? 0);
+          if (pick2 && outcome.fits === pick2.id && happeningsOn(state.preferences) && !outcome.intimate && !outcome.mysteryEnded && !outcome.revealed && !outcome.shifted && !outcome.followed && !this.reworking(state, now)) {
+            const nb = outcome.notebook, still = nb.happenings?.find((h) => h.id === pick2.id)?.status === "ready";
+            const quiet2 = nb.rhythm === "calm" || nb.rhythm === "stalled", loudOk = !pick2.loud || nb.rhythm === "stalled";
+            const scene = {
+              pace: state.pace,
+              held: [...state.held, ...outcome.held],
+              blocked: outcome.blocked,
+              open: outcome.open,
+              present: presentPeople(nb, this.narrated(now), this.listed(now)).map((p) => p.id)
+            };
+            const busy = light ? !!presetSide(nb, now.moment, scene) : outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, scene));
+            if (still && quiet2 && loudOk && !busy && state.pace !== "quiet") {
+              outcome.notebook = offerHappening(nb, pick2.id, now.moment.reply ?? 0);
               outcome.changed = true;
             }
           }
@@ -7061,7 +7220,7 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
           if (outcome.held.length)
             state.held = [...new Set([...state.held, ...outcome.held])];
           state.blocked = outcome.blocked;
-          state.missed = outcome.open.filter((id) => (state.open ?? []).includes(id));
+          state.missed = outcome.open.filter((id2) => (state.open ?? []).includes(id2));
           state.open = outcome.open;
           if (outcome.shifted) {
             state.resync = now.moment.reply ?? 0;
@@ -7075,8 +7234,8 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
               return typeof a === "number" && a <= QUICK.no;
             });
             const checked = state.slipChecked ?? {};
-            const twice = outcome.slipping.filter((id) => low.includes(id) && !(at - (checked[id] ?? -Infinity) < gap));
-            const cast = now.version.notebook.people, people = twice.map((id) => cast.find((p) => p.id === id)).filter((p) => !!p);
+            const twice = outcome.slipping.filter((id2) => low.includes(id2) && !(at - (checked[id2] ?? -Infinity) < gap));
+            const cast = now.version.notebook.people, people = twice.map((id2) => cast.find((p) => p.id === id2)).filter((p) => !!p);
             if (people.length) {
               state.slipChecked = { ...checked, ...Object.fromEntries(people.map((p) => [p.id, at])) };
               extra = `${SLIPPING}: ${people.map((p) => p.name).join(", ")}`;
@@ -7106,11 +7265,11 @@ ${live.values.location ?? ""}`, light, { on: around, pick });
     }));
   }
   async fork(sourceChatId, forkedChatId) {
-    const source = await this.serial(sourceChatId, () => this.load(sourceChatId));
-    if (!source?.versions.length)
+    const source2 = await this.serial(sourceChatId, () => this.load(sourceChatId));
+    if (!source2?.versions.length)
       return;
     await this.serial(forkedChatId, async () => {
-      await this.save({ ...structuredClone(source), chatId: forkedChatId, job: null });
+      await this.save({ ...structuredClone(source2), chatId: forkedChatId, job: null });
     });
   }
   dispose() {
@@ -7191,8 +7350,8 @@ async function handle(controller, action, input, phases) {
 }
 function macroIdentity(context) {
   const value = record10(context), env = record10(value.env), chat = record10(env.chat), extra = record10(env.extra);
-  const pick = (...values) => values.find((v) => typeof v === "string" && !!v.trim());
-  return { chatId: pick(value.chatId, chat.id), userId: pick(value.userId, extra.userId) };
+  const pick2 = (...values) => values.find((v) => typeof v === "string" && !!v.trim());
+  return { chatId: pick2(value.chatId, chat.id), userId: pick2(value.userId, extra.userId) };
 }
 function setupBackend(api) {
   const controllers = new Map;
@@ -7211,7 +7370,7 @@ function setupBackend(api) {
     const request = record10(payload);
     if (request.type !== "grimoire:request" || typeof request.id !== "string" || request.id.length > 100 || typeof request.action !== "string")
       return;
-    const { id, action } = request, at = Date.now(), session = typeof frontendSessionId === "string" ? frontendSessionId.slice(0, 8) : "";
+    const { id: id2, action } = request, at = Date.now(), session = typeof frontendSessionId === "string" ? frontendSessionId.slice(0, 8) : "";
     if (action === "timing") {
       const info = record10(request.input);
       instance(userId).noteTiming({
@@ -7223,20 +7382,20 @@ function setupBackend(api) {
       });
       return;
     }
-    inflight.set(id, { action, at });
+    inflight.set(id2, { action, at });
     const phases = {};
     const done = (ok) => {
-      inflight.delete(id);
+      inflight.delete(id2);
       const ms = Date.now() - at;
       if (ms >= 3000 || !ok)
         instance(userId).noteTiming({ kind: ok ? "slow answer" : "failed", action, ms, session, at, ...Object.keys(phases).length ? { phases } : {} });
     };
     handle(instance(userId), action, request.input, phases).then((result) => {
       done(true);
-      api.sendToFrontend({ type: "grimoire:response", id, result }, userId, { frontendSessionId });
+      api.sendToFrontend({ type: "grimoire:response", id: id2, result }, userId, { frontendSessionId });
     }).catch((error) => {
       done(false);
-      api.sendToFrontend({ type: "grimoire:response", id, error: error instanceof Error ? error.message : "Grimoire could not do that." }, userId, { frontendSessionId });
+      api.sendToFrontend({ type: "grimoire:response", id: id2, error: error instanceof Error ? error.message : "Grimoire could not do that." }, userId, { frontendSessionId });
     });
   }));
   const macros = [
@@ -7301,7 +7460,7 @@ function setupBackend(api) {
 if (typeof spindle !== "undefined")
   setupBackend(spindle);
 export {
-  handle,
+  setupBackend,
   macroIdentity,
-  setupBackend
+  handle
 };

@@ -473,7 +473,8 @@ describe('the quick check', () => {
     expect(await c.noteFor('chat-1')).not.toContain('The story has just changed direction');
   });
   test('a development that clearly no longer fits is held out of the note until a check-up decides', async () => {
-    const { h, m, c } = await quickReady(answers({ fits_1: noul(0.05) }));
+    // Isolate a thread held for review from a step with an explicitly blocked opening.
+    const { h, m, c } = await quickReady(answers({ fits_1: noul(0.05), reach_1: noul(0.5) }));
     h.add('user', 'I leave the ferry behind.'); h.add('assistant', `The road bends inland.${tracker('Day 1, 18:10', 'The ferry')}`);
     await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
     // Held out at once; the check-up that decides waits for a calm moment.
@@ -1826,6 +1827,7 @@ describe('the preset plans the story', () => {
     expect((await c.view('chat-1'))!.preferences.planner).toBe('preset');
     const light = await c.noteFor('chat-1');
     expect(light).toContain('They do not plan the main story');
+    expect(await c.macro('pace', 'chat-1')).toBe('');
     expect(light).not.toContain('What the story is about');
     h.add('user', 'I wave.'); h.add('assistant', `Mira waves back.${tracker('Day 1, 18:10', 'The ferry')}`);
     await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
@@ -1839,6 +1841,11 @@ describe('the preset plans the story', () => {
     await c.setHappenings('chat-1', true);
     await c.checkup('chat-1', 'You asked'); await c.waitForJobs();
     expect(m.calls.filter(x => x.task === 'grimoire-checkup-v1').at(-1)!.messages[0].content).toContain('This chat\'s preset plans the story itself');
+    const log = m.calls.at(-1)!.input;
+    expect(log.due).toBeUndefined();
+    expect(log.notebook.seeds).toBeUndefined();
+    expect(log.notebook.threads[0].steps).toBeUndefined();
+    expect((await c.view('chat-1'))!.notebook!.threads[0].steps).toHaveLength(3);
     await expect(c.addMystery('chat-1')).rejects.toThrow('your preset plans the story');
     await c.setPlanner('chat-1', 'grimoire');
     expect(await c.noteFor('chat-1')).toContain('What the story is about');
@@ -1865,10 +1872,15 @@ describe('storylines left alone, in a running chat', () => {
     expect(nb.threads.find(t => t.alone)!.alone!.landed).toBe('good');
     const off = host(); off.add('assistant', `The ferry bell rings.${tracker('Day 1, 18:00', 'The ferry')}`);
     await off.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30 }, {});
-    const c2 = new NotebookController(off.api, undefined, () => {}, model({ create: created, checkup: finished }).ask);
+    // A preset check-up no longer receives dormant plans. Start with the finished steps already saved.
+    const m2 = model({ create: () => ({ ...finished(created()), tracker: recipe }), checkup: () => ({ changes: {} }) });
+    const c2 = new NotebookController(off.api, undefined, () => {}, m2.ask);
     await c2.create('chat-1', { planner: 'preset' }); await c2.waitForJobs();
     await c2.checkup('chat-1', 'You asked'); await c2.waitForJobs();
-    expect((await c2.view('chat-1'))!.notebook!.threads.find(t => t.alone)!.alone!.landed).toBeUndefined();
+    const preset = (await c2.view('chat-1'))!;
+    expect(preset.job?.status).toBe('complete');
+    expect(m2.calls.at(-1)!.input.notebook.threads[0].steps).toBeUndefined();
+    expect(preset.notebook!.threads.find(t => t.alone)!.alone!.landed).toBeUndefined();
   });
 });
 
@@ -2010,4 +2022,22 @@ describe('the $grimoire codeword', () => {
     const turns = conversation([{ id: 'a', role: 'user', content: 'I sit down. $grimoire', index_in_chat: 0 }]);
     expect(turns[0]).toMatchObject({ content: 'I sit down.', asked: true });
   });
+});
+
+test('a small correction in preset mode reaches the next reply without replacing the person or starting a plot', async () => {
+  const h = host();
+  h.add('assistant', `Mira waves.${tracker('Day 1, 18:00', 'The ferry')}`);
+  await h.api.userStorage.setJson('settings.json', { connectionId: 'model' }, {});
+  const m = model({ create: created, talk: () => ({ reply: 'I’ll remember.', changes: { people: [{ id: 'mira', hint: 'She remembers the favor.' }] }, note: 'Keep her independent.' }) });
+  const c = new NotebookController(h.api, undefined, () => {}, m.ask);
+  await c.create('chat-1', { planner: 'preset' }); await c.waitForJobs();
+  await c.talk('chat-1', 'Remember the favor.', true); await c.waitForJobs();
+  expect(m.calls).toHaveLength(2);
+  expect(m.calls[1].messages[0].content).not.toContain('How to move the story');
+  const note = await c.noteFor('chat-1');
+  expect(note).toContain('She remembers the favor.');
+  expect(note).toContain('Keep her independent.');
+  expect(note).toContain(sampleNotebook().people[0].wants);
+  expect(note).toContain('Coin first.');
+  expect(note).not.toContain('The main storyline is');
 });

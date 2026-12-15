@@ -11,6 +11,8 @@ export interface RequestTrace {
   step: string; ms: number; ok: boolean; error?: string; chars?: number;
   tokens?: { input?: number; output?: number; thinking?: number }; model?: string;
   /** Grimoire sent this answer back, and why (in Grimoire's spoiler-free words). */ sentBack?: string;
+  /** A parsed notebook answer. Null means no new happenings were requested in this job. */
+  happenings?: { requested: number | null; returned: number; ready: number };
   /** The main connection declined, and the backup answered. */ backup?: true;
 }
 export interface JobTrace {
@@ -32,6 +34,11 @@ export class Trace {
   meter = (usage: Usage) => { const named = !!usage.model && !this.usage?.model; this.usage = usage; if (named && this.current) this.onChange(); };
   /** Mark the newest request as sent back, with Grimoire's reason. */
   sentBack = (reason: string) => { const last = this.requests.at(-1); if (last) last.sentBack = reason.slice(0, 200); };
+  /** Only counts leave the notebook. Count the answer before the merge, even when the field is absent. */
+  happenings(requested: number | null, raw: unknown, ready: number) {
+    const last = this.requests.at(-1);
+    if (last) last.happenings = { requested, returned: Array.isArray(raw) ? raw.length : 0, ready };
+  }
   private nextBackup = false;
   /** The main connection declined: the next request is the backup's. */
   backup = () => { this.nextBackup = true; };

@@ -45,6 +45,7 @@ export interface Happening {
 }
 export const ROADSIDE = Object.freeze({
   /** At most this many kept, ready ones included. */ max: 12,
+  minimum: 3,
   /** Ready ones kept at a time; check-ups keep three to five. */ ready: 5,
   /** Finished ones kept, so check-ups don't repeat them. */ finished: 6,
   trail: 4,
@@ -150,7 +151,8 @@ export function validateHappenings(value: unknown, personIds: Set<string>, threa
 const finished = (h: Happening, threads: Thread[]) => h.status === 'done' || h.status === 'dropped' || (h.status === 'grown' && !threads.some(t => t.id === h.thread && t.status !== 'closed'));
 /** Keep the list short: the first few ready ones, the latest few finished ones, and everything in play. */
 function trim(list: Happening[], threads: Thread[]): Happening[] {
-  const ready = list.filter(h => h.status === 'ready'), done = list.filter(h => finished(h, threads));
+  const ready = list.filter(h => h.status === 'ready').sort((a, b) => Number(usable(b)) - Number(usable(a)));
+  const done = list.filter(h => finished(h, threads));
   const drop = new Set([...ready.slice(ROADSIDE.ready), ...done.slice(0, Math.max(0, done.length - ROADSIDE.finished))]);
   return list.filter(h => !drop.has(h)).slice(-ROADSIDE.max);
 }
@@ -219,6 +221,15 @@ export function carryProgress(result: Notebook, newer: Notebook | undefined): No
   return changed ? { ...result, happenings } : result;
 }
 
+/** An empty trail can never be offered. Don't let a partial answer fill the set forever. */
+function usable(h: Happening) { return h.status === 'ready' && (h.trail.length > 0 || !!h.returning); }
+export function readyCount(list?: Happening[]): number {
+  return (list ?? []).filter(usable).length;
+}
+export function happeningsNeeded(list?: Happening[]): number {
+  return Math.max(0, ROADSIDE.minimum - readyCount(list));
+}
+
 /** The one in play, if any: brought in, or being followed and not yet a storyline. */
 export function activeHappening(notebook: Notebook): Happening | undefined {
   return (notebook.happenings ?? []).find(h => h.status === 'out' || h.status === 'following');
@@ -234,7 +245,7 @@ export function chooseHappening(notebook: Notebook, reply: number, random: () =>
   const last = Math.max(-Infinity, ...list.map(h => h.at ?? -Infinity));
   if (reply - last < ROADSIDE.gap) return null;
   const stalled = notebook.rhythm === 'stalled';
-  const ready = list.filter(h => h.status === 'ready' && (h.back === undefined || h.back <= reply) && (!h.loud || stalled) && (h.trail.length > 0 || !!h.returning));
+  const ready = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || stalled));
   if (!ready.length || random() >= ROADSIDE.chance) return null;
   const lastTone = [...list].filter(h => h.at !== undefined).sort((a, b) => b.at! - a.at!)[0]?.tone;
   const returning = ready.filter(h => h.returning), fresh = ready.filter(h => h.tone !== lastTone);
@@ -345,11 +356,11 @@ export function happeningLines(notebook: Notebook, reply: number, options: { off
   if (!h) return [];
   const short = clip(h.returning && h.again ? h.again : h.notice, 120), notMystery = options.mystery ? ' It has nothing to do with the mystery.' : '';
   if (h.status === 'out' && h.shownAt === undefined) {
-    if (!options.offer || reply - (h.at ?? reply) >= ROADSIDE.wait) return [];
+    if (!options.offer || (notebook.rhythm !== 'calm' && notebook.rhythm !== 'stalled') || reply - (h.at ?? reply) >= ROADSIDE.wait) return [];
     const loud = (h.loud || h.returning) && notebook.rhythm === 'stalled';
     if (loud) return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
     if (h.returning && h.again) return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much; what the player does about it is theirs.${notMystery}`];
-    return [`Something at the edge of the scene, if it fits now: ${end(h.notice)} I show only this much: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
+    return [`Something at the edge of the scene: ${end(h.notice)} Unless the player has moved on or the moment has changed, I show just that in passing: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
   }
   if (h.status === 'out') {
     if (reply - (h.shownAt ?? reply) >= ROADSIDE.window || !h.trail[0]) return [];
@@ -375,12 +386,14 @@ export function happeningRate(log: Array<{ ok: boolean; answers: Record<string, 
 }
 
 export const ROADSIDE_SHAPE = `"happenings": [{"id": "dogs-mill-road", "notice": "what reaches the player at the edge of a scene, as it reaches them: a sound, someone passing, a call for help, something out of place (narrator-safe, never an explanation)", "trail": ["what they find first if they go after it", "what they find next", "the last find: for a small one, its payoff; for one with teeth, a threshold where it becomes a storyline"], "behind": "what is really going on, who is behind it, and why (hidden)", "again": "how it comes back later if the player lets it go: closer, with more at stake (narrator-safe)", "where": "the kinds of places it can happen", "tone": "funny|warm|sad|eerie|tense|strange", "size": "small|teeth", "loud": false, "ties": ["ids of people or storylines it touches"], "status": "ready|dropped", "thread": "once one with teeth the player follows grows into a storyline: that thread's id"}]`;
-export const ROADSIDE_KEEP = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
+export const ROADSIDE_WRITE = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
   - Each is a small story of its own, with someone behind it for reasons of their own. "notice" is only what reaches the player. "trail" is two to four things to find, each a little further in; finds are things discovered, never actions the player takes. For a small one the last find is its payoff (a laugh, a tip, a favor owed, a bit of gossip, a sad little truth); for one with teeth it is a threshold (a door, a name, a body) where it becomes a storyline.
   - Mix them: about two small for every one with teeth, and tones that vary. Finished ones stay in the list for a while: never repeat one of those, or the same kind of thing. At least one in three touches someone or something already in the story ("ties"); the rest bring in new people and places that make the world bigger, and some lead somewhere else, so following them takes the player out into the world.
   - Never something that solves the player's problems, hands them an answer, or turns up by convenient coincidence; never a clue to a mystery; never a stock opener (a hooded stranger, a mysterious letter, a dying man with a map). Prefer ordinary life with something off about it.
   - "loud" is rare, at most one in the set: it comes right into the scene and can't be ignored (a fire, a brawl spilling in, someone bursting through the door). It is only used when the story has stalled.
-  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up right where the trail ends; give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
-  - When the player goes after something the narrator brought in on its own and it matters, treat it the same way: grow it into a side storyline with a hidden truth that fits everything shown so far.
+`;
+export const ROADSIDE_GROW = `  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up at the very next unseen find (the player has seen "found" finds, zero if absent). Carry the remaining trail into the steps in order, without replaying or skipping ahead. If they reached the end, pick up there. Give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
+`;
+export const ROADSIDE_KEEP = ROADSIDE_WRITE + ROADSIDE_GROW + `  - When the player goes after something the narrator brought in on its own and it matters, treat it the same way: grow it into a side storyline with a hidden truth that fits everything shown so far.
   - One the player let go partway ("done" with finds given): what is behind it goes on without them. Consider an echo seed for how they hear of it.
 `;

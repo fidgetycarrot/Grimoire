@@ -545,3 +545,18 @@ describe('updates', () => {
     expect(h.root.textContent).toContain('its background part is still running version 0.0.1');
   });
 });
+
+describe('the record when the preset leads', () => {
+  test('reports missing happenings without pushing another plot or showing private details', async () => {
+    const traces = [{ kind: 'checkup', label: 'Check-up', startedAt: 1, ms: 2000, status: 'complete', requests: [
+      { step: 'Updating the notebook', ms: 2000, ok: true, happenings: { requested: 3, returned: 0, ready: 0 } }] }];
+    const h = harness({ preferences: { tone: 'balanced', twist: true, shape: 'auto', lockShape: false, size: 'auto', planner: 'preset' },
+      glance: { people: { total: 3, met: 1 }, threads: {} } as any, traces }, { quick: { enabled: true, connectionId: '', model: '' } });
+    await tick();
+    expect(h.root.textContent).toContain('Asked for 3 new happenings · 0 returned · 0 ready');
+    expect(h.root.textContent).toContain('None ready yet');
+    expect(h.button('Start a new chapter')).toBeFalsy();
+    expect(h.button('Surprise me')).toBeFalsy();
+    expect(h.root.textContent).toContain('$grimoire');
+  });
+});

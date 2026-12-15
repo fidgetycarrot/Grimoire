@@ -77,7 +77,7 @@ export function openExchange(lines: TalkLine[]): TalkLine[] {
 /**
  * A talk answer lists only what changes, so the model writes a few objects
  * instead of the whole notebook (much faster). Each person, thread, beat, or
- * seed given replaces the one with the same id in full; new ids are added.
+ * seed given replaces the one with the same id. People and happenings can also be partial. New ids are added.
  * story and arc fields given are replaced; events given are added.
  */
 export function applyChanges(base: Notebook, changes: unknown): Record<string, unknown> | null {
@@ -92,7 +92,11 @@ export function applyChanges(base: Notebook, changes: unknown): Record<string, u
     for (const item of items) {
       if (!item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string') continue;
       const at = list.findIndex(x => x.id === (item as { id: string }).id);
-      if (at >= 0) list[at] = item as { id: string }; else list.push(item as { id: string });
+      // A record keeper may return just a changed hint or a link to a new thread.
+      // Don't erase the voice or the trail when it does. Explicit empty fields still win.
+      if (at >= 0 && (key === 'people' || key === 'happenings')) list[at] = { ...list[at], ...item };
+      else if (at >= 0) list[at] = item as { id: string };
+      else list.push(item as { id: string });
       touched = true;
     }
     out[key] = list;

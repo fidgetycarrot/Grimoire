@@ -195,6 +195,8 @@ describe('a planned step with no believable way in', () => {
     const step = nb.threads.find(t => t.id === nb.arc.main)!.steps.find(s => s.status === 'waiting')!;
     const shut = note(nb, 1, { blocked: [step.id] });
     expect(shut).toContain('once it can believably reach the player: not in this scene as it stands. I do not force it in');
+    expect(shut).not.toContain('What I bring in now:');
+    expect(shut).not.toContain(step.sign);
     expect(shut).not.toContain('If it has not reached the player yet, I bring it to them');
   });
   test('the quick check asks, judges it afresh each reply, and does not count it against the narrator', () => {

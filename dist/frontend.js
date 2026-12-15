@@ -215,19 +215,19 @@ function describeDuration(hours) {
   if (hours < 1)
     return `${Math.max(1, Math.round(hours * 60))} minutes`;
   if (hours < 48) {
-    const n = Math.round(hours);
-    return `${n} hour${n === 1 ? "" : "s"}`;
+    const n2 = Math.round(hours);
+    return `${n2} hour${n2 === 1 ? "" : "s"}`;
   }
   if (hours < 24 * 14) {
-    const n = Math.round(hours / 24);
-    return `${n} days`;
+    const n2 = Math.round(hours / 24);
+    return `${n2} days`;
   }
   const n = Math.round(hours / 168);
   return `${n} weeks`;
 }
 
 // src/types.ts
-var VERSION = "0.42.0";
+var VERSION = "0.42.1";
 var CHAPTER_WORKING = "Starting a new chapter";
 var NO_MYSTERY = "Notebook ready, without the mystery";
 var CHAPTER_DONE = "New chapter ready";
@@ -299,12 +299,12 @@ function createRpc(ctx, onChanged, defaultTimeoutMs = 45000) {
     }
   };
 }
-function el(tag, className = "", text) {
+function el(tag, className = "", text2) {
   const node = document.createElement(tag);
   if (className)
     node.className = className;
-  if (text !== undefined)
-    node.textContent = text;
+  if (text2 !== undefined)
+    node.textContent = text2;
   return node;
 }
 var elapsed = (from) => {
@@ -332,9 +332,9 @@ function setup(ctx) {
   const status = el("p", "gm-status");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
-  const notify = (text, kind = "info") => {
+  const notify = (text2, kind = "info") => {
     if (!destroyed) {
-      status.textContent = text;
+      status.textContent = text2;
       status.dataset.kind = kind;
     }
   };
@@ -378,8 +378,8 @@ function setup(ctx) {
   }
   let fieldCount = 0;
   const openTips = new Set;
-  function tip(key, text) {
-    const b = el("button", "gm-tip", "i"), more = el("p", "gm-tip-text", text);
+  function tip(key, text2) {
+    const b = el("button", "gm-tip", "i"), more = el("p", "gm-tip-text", text2);
     b.type = "button";
     b.setAttribute("aria-label", "What is this?");
     b.title = "What is this?";
@@ -415,13 +415,13 @@ function setup(ctx) {
       wrap.append(el("p", "gm-hint", hint));
     return wrap;
   }
-  function heading(tag, text, more) {
+  function heading(tag, text2, more) {
     const box = el("div", "gm-section-head"), row = el("div", "gm-row");
     row.style.gap = "0";
-    row.append(el(tag, "", text));
+    row.append(el(tag, "", text2));
     box.append(row);
     if (more) {
-      const t = tip(`head:${text}`, more);
+      const t = tip(`head:${text2}`, more);
       row.append(t.button);
       box.append(t.text);
     }
@@ -455,12 +455,13 @@ function setup(ctx) {
   }
   const AROUND_HINT = "Now and then, in a quiet moment, something small happens nearby: dogs tearing past, a shout down the street, a stranger who needs a hand. Walk past and it fades, or comes back later. Follow it and it leads somewhere, sometimes into a whole new storyline.";
   const GOON_HINT = "The intimate scenes are the main story, and the plot is there to lead to the next one. Grimoire plans storylines around who wants whom, builds the heat between scenes, and counts those scenes as the story moving rather than a pause in it.";
+  const PLANNER_HINT = "Choose My preset to let your preset lead the story. Grimoire keeps track of people, their voices and how your choices changed things. With the quick check on, small things can happen nearby. You decide which ones to follow.";
   const PLANNER_CHOICES = [["grimoire", "Grimoire"], ["preset", "My preset (Grimoire keeps people and memory)"]];
   const SIZE_CHOICES = [["auto", "Let it grow naturally"], ["wide", "A big world: new places and people often"], ["close", "Keep it close: a few places and people"]];
   const SHAPE_CHOICES = [["auto", "Let Grimoire choose"], ["conflict", "Conflict: a problem that builds to a climax"], ["kishotenketsu", "Kishōtenketsu: people and discovery, with a turn instead of a fight"]];
   function renderStart(view) {
     const card = el("section", "gm-card gm-stack");
-    card.append(el("h2", "", "Start a story notebook"), el("p", "gm-small", "Grimoire reads this chat’s card, your persona, the card’s and the chat’s lorebooks, and anything already said. It writes a private plan for the story: what is really going on, what people want, and the threads that will move over time. You won’t see it unless you open it."));
+    card.append(el("h2", "", "Start a story notebook"), el("p", "gm-small", "Grimoire reads this chat’s card, your persona, the card’s and the chat’s lorebooks, and anything already said. It keeps a private record of the story and the people in it. The story keeps going as long as you play. You won’t see it unless you open it."));
     const tone = select([["light", "Light"], ["balanced", "Balanced"], ["dark", "Dark"]], view.preferences.tone);
     const twist = el("input");
     twist.type = "checkbox";
@@ -469,7 +470,7 @@ function setup(ctx) {
     const twistRow = el("label", "gm-row gm-small");
     twistRow.append(twist, document.createTextNode("A twist is allowed, if one fits"));
     const grid = el("div", "gm-stack");
-    grid.append(labeled("Tone", tone, "The story keeps going as long as you play: when its threads wrap up, a check-up starts the next part from what happened."));
+    grid.append(labeled("Tone", tone, "The feel of the story."));
     const shape = select(SHAPE_CHOICES, view.preferences.shape ?? "auto");
     const lock = el("input");
     lock.type = "checkbox";
@@ -478,8 +479,8 @@ function setup(ctx) {
     const lockRow = el("label", "gm-row gm-small");
     lockRow.append(lock, document.createTextNode("Keep this shape for the whole chat"));
     const syncLock = () => {
-      lock.disabled = shape.value === "auto";
-      if (lock.disabled)
+      lock.disabled = shape.disabled || shape.value === "auto";
+      if (shape.value === "auto")
         lock.checked = false;
     };
     shape.addEventListener("change", syncLock);
@@ -488,7 +489,7 @@ function setup(ctx) {
     const size = select(SIZE_CHOICES, view.preferences.size ?? "auto");
     grid.append(labeled("How big the world gets", size, "Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has."));
     const planner = select(PLANNER_CHOICES, view.preferences.planner ?? "grimoire");
-    grid.append(labeled("Who plans the story", planner, "Grimoire: it plans where the story goes and steers the narrator there. Your preset: for presets that plan the story themselves (their own arc, foreshadowing, off-screen events). Grimoire then leaves the plot alone and keeps the people true and the long memory: voices, who’s here, what came out, what you’ve told people."));
+    grid.prepend(labeled("Who plans the story", planner, PLANNER_HINT));
     const ideas = el("textarea", "gm-talk-input");
     ideas.rows = 4;
     ideas.maxLength = 3000;
@@ -498,7 +499,7 @@ function setup(ctx) {
     keepIdeas.style.width = "auto";
     const keepRow = el("label", "gm-row gm-small");
     keepRow.append(keepIdeas, document.createTextNode("Keep these as lasting notes"));
-    grid.append(labeled("Anything you’d like in this story? (optional)", ideas, "Grimoire builds the story around your ideas and paces them in over time. It won’t tell you how. Describe someone you’d like to meet and they keep your words."), keepRow);
+    grid.append(labeled("Anything you’d like in this story? (optional)", ideas, "Describe someone you’d like to meet or share what you enjoy. Tick the box below to keep your wishes in every reply."), keepRow);
     const mystery = el("input");
     mystery.type = "checkbox";
     mystery.checked = !!view.preferences.mystery;
@@ -506,6 +507,12 @@ function setup(ctx) {
     const mysteryRow = el("label", "gm-row gm-small");
     mysteryRow.append(mystery, document.createTextNode("Make it a mystery I can solve"));
     grid.append(mysteryRow, el("p", "gm-hint", "Grimoire decides the answer now and never changes it. The narrator is not told, so it can’t give it away or agree with a wrong guess. You can also add one later. If your card already has its own mystery with an answer, leave this off so the two don’t fight."));
+    const syncPlanner = () => {
+      shape.disabled = twist.disabled = mystery.disabled = planner.value === "preset";
+      syncLock();
+    };
+    planner.addEventListener("change", syncPlanner);
+    syncPlanner();
     const goon = el("input");
     goon.type = "checkbox";
     goon.checked = !!view.preferences.goon;
@@ -609,17 +616,17 @@ function setup(ctx) {
       }
       return b;
     };
-    const tab = (id) => tome.tabs.find((t) => t.id === id);
+    const tab2 = (id) => tome.tabs.find((t) => t.id === id);
     if (tome.compass && tome.compass.hookCount) {
       const front = el("div", "gm-glance-block");
       front.append(heading("h4", `In front of you · ${tome.compass.hookCount} waiting on your move`, "Things the latest reply left for you to pick up: someone waiting on an answer, an offer, something in reach. Open Read the Room under the reply for a plain retelling and ideas for what to do."));
       front.append(el("p", "gm-small", tome.compass.whisperLine));
       card.append(front);
     }
-    const cast = tab("cast");
+    const cast = tab2("cast");
     if (cast)
       card.append(block("Who’s here", cast.about ?? "", cast.items, "Nobody else is in the scene."));
-    const beats = tab("clue");
+    const beats = tab2("clue");
     if (beats) {
       const items = [{ badge: beats.isNew ? "NEW" : "LATEST", label: "", detail: beats.title, highlight: beats.isNew }, ...beats.items];
       const b = block(beats.short === "Clue Found" ? "Clues you’ve found" : "What has happened", beats.about ?? "", beats.title && !/^No clues|^Storylines are in motion/.test(beats.title) ? items : beats.items, beats.short === "Clue Found" ? "No clues found yet. Look around, ask people." : "Nothing has played out yet.");
@@ -627,12 +634,12 @@ function setup(ctx) {
         b.append(el("p", "gm-meta", `${beats.pips.found} of ${beats.pips.total} clues found`));
       card.append(b);
     }
-    const because = tab("because");
+    const because = tab2("because");
     if (because) {
       const items = because.title && !/^Grimoire is watching/.test(because.title) ? [{ badge: because.isNew ? "NOW" : "EARLIER", label: because.title, detail: because.body, highlight: because.isNew }, ...because.items] : because.items;
       card.append(block("Because of what you did", because.about ?? "Details from earlier that came back, things that came out in the open, and what people remember you said.", items, "Nothing has come back yet. Small details you notice now can matter later."));
     }
-    const world = tab("world");
+    const world = tab2("world");
     if (world) {
       const pulse = el("div", "gm-glance-pulse"), dot = el("i");
       dot.style.background = tome.pulse.color;
@@ -647,7 +654,7 @@ function setup(ctx) {
   function renderNow(view, toggle) {
     const card = el("section", "gm-card gm-stack");
     const hero = el("div", "gm-hero"), words = el("div");
-    words.append(el("h2", "", view.name || "This chat"), el("p", "gm-hint", view.enabled ? "Grimoire is guiding this story." : "Turned off. The narrator gets no notes from Grimoire."));
+    words.append(el("h2", "", view.name || "This chat"), el("p", "gm-hint", view.enabled ? view.preferences.planner === "preset" ? "Your preset leads the story. Grimoire keeps the record." : "Grimoire is guiding this story." : "Turned off. The narrator gets no notes from Grimoire."));
     hero.append(words, toggle);
     card.append(hero);
     const s = view.sources;
@@ -657,12 +664,12 @@ function setup(ctx) {
     const group = el("div", "gm-pace");
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", "Story pace");
-    for (const pace of ORDER) {
-      const b = el("button", "", PACE_LABELS[pace].name);
+    for (const pace2 of ORDER) {
+      const b = el("button", "", PACE_LABELS[pace2].name);
       b.type = "button";
-      b.setAttribute("aria-pressed", String(view.pace === pace));
+      b.setAttribute("aria-pressed", String(view.pace === pace2));
       b.addEventListener("click", () => {
-        act("pace", { chatId: view.chatId, pace }).catch((error) => notify(error.message, "error"));
+        act("pace", { chatId: view.chatId, pace: pace2 }).catch((error) => notify(error.message, "error"));
       });
       group.append(b);
     }
@@ -673,7 +680,8 @@ function setup(ctx) {
     card.append(stats);
     if (view.skipHours)
       card.append(el("p", "gm-hint", `The narrator will be told that about ${describeDuration(view.skipHours)} have passed.`));
-    card.append(renderChapter(view));
+    if (view.preferences.planner !== "preset" || view.job?.label === CHAPTER_WORKING)
+      card.append(renderChapter(view));
     const foot = el("div", "gm-foot");
     foot.append(el("span", "", view.summary || "No updates yet."), el("span", "", `${view.repliesSinceCheck} ${view.repliesSinceCheck === 1 ? "reply" : "replies"} since the last update${view.updatedAt ? ` · saved ${ago(view.updatedAt)}` : ""}`));
     const quick = snapshot?.settings.quick.enabled ? view.quick : undefined;
@@ -721,7 +729,7 @@ function setup(ctx) {
       draftChat = view.chatId;
     }
     const busy = view.job?.status === "running", offline = !snapshot?.settings.connectionId;
-    card.append(heading("h4", "Talk to Grimoire", "Tell Grimoire what you’d like, like “less romance for now” or “I want a road trip”. The story planner changes its plans to fit, without telling you how. Tick “Keep this as a lasting note” for wishes that should always apply. You can undo a change until the next reply."), el("p", "gm-hint", "Say what you’d like from the story, or ask for ideas. Grimoire changes its plans without telling you what they are."));
+    card.append(heading("h4", "Talk to Grimoire", view.preferences.planner === "preset" ? "Correct how someone acts or sounds. To guide your preset on every reply, tick Keep this as a lasting note." : "Tell Grimoire what you’d like, like “less romance for now” or “I want a road trip”. The story planner changes its plans to fit, without telling you how. Tick “Keep this as a lasting note” for wishes that should always apply. You can undo a change until the next reply."), el("p", "gm-hint", "Say what you’d like from the story, or ask for ideas. Grimoire changes its plans without telling you what they are."));
     if (view.notes.length) {
       const notes = el("div", "gm-stack gm-notes");
       notes.append(el("p", "gm-label", "Your notes"));
@@ -798,12 +806,12 @@ function setup(ctx) {
     const keepRow = el("label", "gm-row gm-small");
     keepRow.append(keep, document.createTextNode("Keep this as a lasting note"));
     const send = button("Send", async () => {
-      const text = box.value.trim();
-      if (!text) {
+      const text2 = box.value.trim();
+      if (!text2) {
         notify("Write something for Grimoire first.", "error");
         return;
       }
-      await act("talk", { chatId: view.chatId, text, keep: keep.checked });
+      await act("talk", { chatId: view.chatId, text: text2, keep: keep.checked });
       draft = "";
       draftKeep = false;
       render();
@@ -819,6 +827,10 @@ function setup(ctx) {
     card.append(box, sendRow);
     if (busy && view.job?.kind !== "talk")
       card.append(el("p", "gm-hint", "Grimoire is updating the notebook. You can send once it’s done."));
+    if (view.preferences.planner === "preset") {
+      card.append(el("p", "gm-hint", "Story feeling stuck? Type $grimoire in your next message. Grimoire will look for a move that fits your preset’s story."));
+      return card;
+    }
     const stuck = el("div", "gm-sub gm-stack");
     stuck.append(el("p", "gm-label", "Story feeling stuck?"), el("p", "gm-hint", "Type $grimoire anywhere in your next message and something happens in that very reply. Or tap one of these: it sets something already in your story in motion, starts small, and you won’t be told what it is."));
     const chips = el("div", "gm-chips");
@@ -909,7 +921,7 @@ function setup(ctx) {
       await act("remove", { chatId: view.chatId });
       notify("Notebook deleted for this chat.");
     }, "danger");
-    d.body.append(check, el("p", "gm-hint", "Reads the latest chat and updates the plan. Check-ups also run on their own when a scene changes, time jumps, or enough replies pass."), el("div", "gm-sub"), skipRow, skip, el("div", "gm-sub"), labeled("Keep one story shape for this chat", kept, "If this part of the story already has the other shape, the change starts with the next part."), keep, el("div", "gm-sub"), labeled("Who plans the story", planner, "Grimoire: it plans where the story goes and steers the narrator there. Your preset: for presets that plan the story themselves (their own arc, foreshadowing, off-screen events). Grimoire then leaves the plot alone and keeps the people true and the long memory: voices, who’s here, what came out, what you’ve told people."), labeled("How big the world gets", size, "Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has."), el("div", "gm-sub"), aroundRow, el("p", "gm-hint", AROUND_HINT), el("div", "gm-sub"), goonRow, el("p", "gm-hint", GOON_HINT), el("div", "gm-sub"), remove);
+    d.body.append(check, el("p", "gm-hint", "Reads the latest chat and updates the plan. Check-ups also run on their own when a scene changes, time jumps, or enough replies pass."), el("div", "gm-sub"), skipRow, skip, el("div", "gm-sub"), labeled("Keep one story shape for this chat", kept, "If this part of the story already has the other shape, the change starts with the next part."), keep, el("div", "gm-sub"), labeled("Who plans the story", planner, PLANNER_HINT), labeled("How big the world gets", size, "Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has."), el("div", "gm-sub"), aroundRow, el("p", "gm-hint", AROUND_HINT), el("div", "gm-sub"), goonRow, el("p", "gm-hint", GOON_HINT), el("div", "gm-sub"), remove);
     return d.root;
   }
   const QUICK_WORDS = [[/^due_/, "Planned development shown"], [/^reach_/, "It could reach you here"], [/^moment_/, "Possible moment happened"], [/^detail_mentioned$/, "Breadcrumb mentioned"], [/^echo_heard$/, "Echo heard"], [/^callback_/, "Breadcrumb paid off"], [/^fits_/, "Storyline still fits"], [/^truth_/, "Secret came out"], [/^clue_/, "Clue found"], [/^theory$/, "You named an answer"], [/^story_shift$/, "Change of direction"], [/^rushing$/, "Rushing"], [/^intimate$/, "Intimate scene"], [/^new_turn$/, "Something new"], [/^new_problem$/, "New problem"], [/^easy_fix$/, "Solved too easily"], [/^voice_/, "Back to themselves"], [/^self_/, "Still themselves"], [/^push_/, "$grimoire move came in"], [/^roadside_fits$/, "Something could happen here"], [/^roadside_shown$/, "Something came up"], [/^roadside_found$/, "Found the next thing"], [/^roadside_still$/, "Still following it"]];
@@ -921,20 +933,24 @@ function setup(ctx) {
     return s;
   };
   function glancePart(view) {
-    const s = part("The plan in numbers", "Counts from the notebook, so you can see it’s working without reading any of it: how many storylines are open, how many small details have been planted and paid off, how many people you’ve met."), g = view.glance;
+    const preset = view.preferences.planner === "preset";
+    const s = preset ? part("What Grimoire is keeping track of") : part("The plan in numbers", "Counts from the notebook, so you can see it’s working without reading any of it: how many storylines are open, how many small details have been planted and paid off, how many people you’ve met."), g = view.glance;
     if (!g)
       return s;
     const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
     const speeds = [g.threads.urgent && `${g.threads.urgent} urgent`, g.threads.steady && `${g.threads.steady} steady`, g.threads.slow && `${g.threads.slow} slow`].filter(Boolean).join(", ");
-    const rows = [
+    const rows = preset ? [["Main story", "Your preset"]] : [
       ["Story shape", `${g.shape === "kishotenketsu" ? "Kishōtenketsu" : "Conflict"}, ${STAGE_WORDS[g.stage] ?? g.stage}`],
       ["Story threads", `${plural(g.threads.open, "open thread")}${speeds ? ` (${speeds})` : ""}${g.threads.closed ? `, ${g.threads.closed} finished` : ""}`],
       ["Next development", g.dueNow ? `${plural(g.dueNow, "development")} ready now` : g.nextInReplies === null ? "Nothing planned yet" : `within about ${plural(g.nextInReplies, "reply", "replies")}, sooner if story time moves`],
-      ["Breadcrumbs", `${g.seeds.planted} planted, ${g.seeds.waiting} waiting, ${g.seeds.paid} paid off${g.seeds.echo ? `, ${g.seeds.echo} still out in the world` : ""}`],
-      ["People", `${g.people.total}, ${g.people.met} met so far`],
-      ...g.happenings ? [["Happenings", `${g.happenings.ready} ready${g.happenings.grown ? `, ${g.happenings.grown} grew into ${g.happenings.grown === 1 ? "a storyline" : "storylines"}` : ""}`]] : [],
-      ...g.part ? [["This part of the story", `about ${g.part.elapsed} of roughly ${g.part.length} replies in`]] : []
+      ["Breadcrumbs", `${g.seeds.planted} planted, ${g.seeds.waiting} waiting, ${g.seeds.paid} paid off${g.seeds.echo ? `, ${g.seeds.echo} still out in the world` : ""}`]
     ];
+    if (!preset && g.part)
+      rows.push(["This part of the story", `about ${g.part.elapsed} of roughly ${g.part.length} replies in`]);
+    rows.push(["People", `${g.people.total}, ${g.people.met} met so far`]);
+    const h = g.happenings;
+    const status2 = view.preferences.happenings === false ? "Off for this chat" : !snapshot?.settings.quick.enabled ? "Needs the quick check" : !snapshot.decisions.available ? "Quick check unavailable" : view.quick?.ok === false ? "Last quick check failed" : h?.ready ? `${h.ready} ready` : "None ready yet";
+    rows.push(["Happenings", status2 + (h?.grown ? `, ${h.grown} grew into ${h.grown === 1 ? "a storyline" : "storylines"}` : "")]);
     const list = el("ul", "gm-fields");
     for (const [label, value] of rows) {
       const li = el("li");
@@ -945,11 +961,12 @@ function setup(ctx) {
     return s;
   }
   function landPart(view) {
-    const s = part("Did the plan land?", "How often the narrator actually brought in what Grimoire planned, counted by the quick check after each reply. This is the number that matters: a good plan the narrator ignores does nothing. If it stays low, your preset is probably running its own plot; try turning its plot or arc options off.");
+    const preset = view.preferences.planner === "preset";
+    const s = preset ? part("Happenings around you") : part("Did the plan land?", "How often the narrator actually brought in what Grimoire planned, counted by the quick check after each reply. This is the number that matters: a good plan the narrator ignores does nothing. If it stays low, your preset is probably running its own plot; try turning its plot or arc options off.");
     const rows = [];
-    if (view.staged)
+    if (!preset && view.staged)
       rows.push(`Ready-made moves: ${view.staged.used} of ${view.staged.offered} came in as planned.`);
-    if (view.follow)
+    if (!preset && view.follow)
       rows.push(`Planned steps whose moment had come: ${view.follow.used} of the last ${view.follow.offered} happened.${view.follow.used * 4 < view.follow.offered ? " That is low." : ""}`);
     const h = view.happenings;
     if (h)
@@ -1112,6 +1129,11 @@ function setup(ctx) {
         const bits = [time(r.ms), r.tokens?.thinking ? `${num(r.tokens.thinking)} thinking tokens` : "", r.tokens?.output !== undefined ? `${num(r.tokens.output)} tokens out` : r.chars ? `${num(r.chars)} characters out` : "", r.tokens?.input !== undefined ? `${num(r.tokens.input)} tokens in` : "", r.model ? r.model.split("/").at(-1) : "", r.backup ? "backup connection" : "", r.ok ? "" : `failed (${r.error ?? "error"})`].filter(Boolean);
         li.append(el("span", "", r.step), el("span", "gm-dot", bits.join(" · ")));
         list.append(li);
+        const h = r.happenings;
+        if (h) {
+          const request = h.requested === null ? "No new happenings requested" : h.requested ? `Asked for ${h.requested} new ${h.requested === 1 ? "happening" : "happenings"}` : "Enough happenings already";
+          list.append(el("li", "gm-meta", `${request} · ${h.returned} returned · ${h.ready} ready`));
+        }
         if (r.sentBack)
           list.append(el("li", "gm-meta", `↳ sent back for a second try: ${r.sentBack}`));
       }
@@ -1158,18 +1180,18 @@ function setup(ctx) {
     if (notebook.story.direction)
       about.append(el("p", "gm-meta", `Could end: ${notebook.story.direction}`));
     if (notebook.story.hiddenTruth.length || notebook.story.twist) {
-      const s = section("What is really going on"), ul = el("ul");
+      const s = section("What is really going on"), ul2 = el("ul");
       for (const t of notebook.story.hiddenTruth)
-        ul.append(el("li", "", t));
+        ul2.append(el("li", "", t));
       if (notebook.story.twist)
-        ul.append(el("li", "", `Twist: ${notebook.story.twist}`));
-      s.append(ul);
+        ul2.append(el("li", "", `Twist: ${notebook.story.twist}`));
+      s.append(ul2);
     }
     if (notebook.story.cameOut?.length) {
-      const s = section("What has come out"), ul = el("ul");
+      const s = section("What has come out"), ul2 = el("ul");
       for (const r of notebook.story.cameOut)
-        ul.append(el("li", "", `${r.text}${r.atReply !== undefined ? ` (reply ${r.atReply})` : ""}`));
-      s.append(ul);
+        ul2.append(el("li", "", `${r.text}${r.atReply !== undefined ? ` (reply ${r.atReply})` : ""}`));
+      s.append(ul2);
     }
     if (notebook.mystery) {
       const m = notebook.mystery, s = section(`The mystery${m.status === "open" ? "" : m.status === "solved" ? " (solved)" : " (came out)"}`), who = (id) => notebook.people.find((p) => p.id === id)?.name ?? id;
@@ -1190,15 +1212,15 @@ function setup(ctx) {
       }
       s.append(clues);
       if (m.theories.length) {
-        const ul = el("ul");
+        const ul2 = el("ul");
         for (const t of m.theories)
-          ul.append(el("li", "gm-small", `Your guess (${t.verdict === "right" ? "right" : t.verdict === "partly" ? "part right" : "not right"}): ${t.text}`));
-        s.append(ul);
+          ul2.append(el("li", "gm-small", `Your guess (${t.verdict === "right" ? "right" : t.verdict === "partly" ? "part right" : "not right"}): ${t.text}`));
+        s.append(ul2);
       }
     }
-    const STAGE_WORDS = { setup: "Setup", rising: "Rising action", climax: "Climax", resolution: "Resolution", ki: "Introduction", sho: "Development", ten: "The turn", ketsu: "Bringing it together" };
+    const STAGE_WORDS2 = { setup: "Setup", rising: "Rising action", climax: "Climax", resolution: "Resolution", ki: "Introduction", sho: "Development", ten: "The turn", ketsu: "Bringing it together" };
     const arc = section("Shape of this part");
-    arc.append(el("p", "", `${notebook.arc.shape === "kishotenketsu" ? "Kishōtenketsu" : "Conflict"}: ${STAGE_WORDS[notebook.arc.stage] ?? notebook.arc.stage}`));
+    arc.append(el("p", "", `${notebook.arc.shape === "kishotenketsu" ? "Kishōtenketsu" : "Conflict"}: ${STAGE_WORDS2[notebook.arc.stage] ?? notebook.arc.stage}`));
     if (notebook.arc.turn)
       arc.append(el("p", "gm-meta", `The turn: ${notebook.arc.turn}`));
     const people = section("People");
@@ -1284,8 +1306,8 @@ function setup(ctx) {
       for (const h of notebook.happenings) {
         const li = el("li", "gm-small", h.returning && h.again ? h.again : h.notice);
         const chips = [STATE[h.status], h.size === "teeth" ? "has teeth" : "", h.loud ? "loud" : ""].filter(Boolean);
-        for (const text of chips) {
-          const c = el("span", "gm-chip", text);
+        for (const text2 of chips) {
+          const c = el("span", "gm-chip", text2);
           if (h.status === "grown" || h.status === "done")
             c.dataset.tone = "done";
           li.append(c);
@@ -1421,8 +1443,8 @@ function setup(ctx) {
   }
   function renderSettings() {
     const settings = { ...snapshot?.settings ?? { connectionId: "", backupId: "", maxOutputTokens: 16000, reasoningMode: "inherit", checkupReasoning: "low", checkupConnectionId: "", checkupModel: "", lookWait: 15, every: 8, quick: { enabled: false, connectionId: "", model: "" }, wait: "medium", homeList: true, intimate: "protect", memories: true } };
-    const status = el("p", "gm-hint", "Changes save on their own.");
-    const text = (value, placeholder) => {
+    const status2 = el("p", "gm-hint", "Changes save on their own.");
+    const text2 = (value, placeholder) => {
       const i = el("input");
       i.type = "text";
       i.value = value;
@@ -1433,7 +1455,7 @@ function setup(ctx) {
     const MODEL_HINT = "Leave empty to use the connection’s model";
     const MODEL_MORE = "To use a different model on the same connection without making a new one, type its exact ID as the provider lists it (for example anthropic/claude-sonnet-5.5 on OpenRouter). Pick one with a version in its name rather than one ending in “latest”, so it doesn’t change without you knowing.";
     const roles = el("section", "gm-card gm-stack");
-    roles.append(heading("h2", "Who does what", "Your chat’s own connection, picked in Lumiverse, always writes the story replies. These are Grimoire’s helpers. Each can use a different model: a strong one where judgment matters, cheap ones for the frequent small jobs."), el("p", "gm-hint", "Your chat’s own connection writes the story replies. These are Grimoire’s helpers, from the one that matters most to the one you’ll rarely need."), status);
+    roles.append(heading("h2", "Who does what", "Your chat’s own connection, picked in Lumiverse, always writes the story replies. These are Grimoire’s helpers. Each can use a different model: a strong one where judgment matters, cheap ones for the frequent small jobs."), el("p", "gm-hint", "Your chat’s own connection writes the story replies. These are Grimoire’s helpers, from the one that matters most to the one you’ll rarely need."), status2);
     const list = el("div", "gm-roles");
     const role = (icon, name, when, does, more, ...controls) => {
       const box = el("div", "gm-role"), head = el("div", "gm-role-head"), ic = el("span", "gm-role-icon", icon), words = el("div", "gm-role-words"), title = el("div", "gm-role-name");
@@ -1450,7 +1472,7 @@ function setup(ctx) {
     const plannerUses = el("p", "gm-uses");
     role("✦", "Story planner", "Now and then", "Plans the story: writes the notebook, new chapters and mysteries, check-ups after big moments, and the $grimoire deep look.", "This is the helper that needs good judgment, so give it your best model. It runs when a notebook is written, a chapter starts, a mystery is added, you talk to Grimoire, you type $grimoire, after big moments (a secret coming out, the story changing direction), and for a full review every 5 check-ups.", labeled("Connection", connection), plannerUses);
     const checkupConnection = select(connectionChoices("Same as the story planner"), settings.checkupConnectionId ?? "");
-    const checkupModel = text(settings.checkupModel ?? "", MODEL_HINT);
+    const checkupModel = text2(settings.checkupModel ?? "", MODEL_HINT);
     const keeperUses = el("p", "gm-uses");
     role("✎", "Record keeper", "Every few replies", "Routine check-ups: writes down what happened so the notebook stays true to the chat. It only runs once something has happened. It also gets the next planned move ready for the scene you’re in, just before it’s due.", "Most check-ups are this one, so it’s where most of Grimoire’s cost goes. It mostly keeps records, so a cheaper model does fine. You can pick another connection, or keep the same connection and type a cheaper model below. Big moments and the review every 5 check-ups still go to the story planner.", labeled("Connection", checkupConnection), labeled("Model (optional)", checkupModel, undefined, MODEL_MORE), keeperUses);
     const decisions = snapshot?.decisions ?? { available: false, reason: "", connections: [] };
@@ -1462,7 +1484,7 @@ function setup(ctx) {
     quickRow.append(el("span", "gm-small", "Quick check after each reply"), quickOn);
     const fallback = decisions.connections.find((c) => c.isDefault);
     const decision = select([["", fallback ? `Your default: ${fallback.name}${fallback.model ? ` · ${fallback.model}` : ""}` : "Your default decision connection"], ...decisions.connections.map((c) => [c.id, `${c.name}${c.model ? ` · ${c.model}` : ""}`])], settings.quick.connectionId);
-    const decisionModel = text(settings.quick.model, MODEL_HINT);
+    const decisionModel = text2(settings.quick.model, MODEL_HINT);
     const checker = role("◎", "Reply checker", "Every reply", "Reads each new reply and answers a few yes-or-no questions: did the planned moment happen, is now a good moment for the next one, did a secret come out.", "A tiny, cheap model, one small request per reply. A lot depends on it: things arriving at their moment instead of on a clock, clues and guesses in a mystery, keeping intimate scenes undisturbed, and check-ups only running when something happened. Leave it on unless you have a reason not to.", quickRow);
     checker.dataset.role = "quick";
     if (!decisions.available) {
@@ -1474,7 +1496,7 @@ function setup(ctx) {
       checker.append(labeled("Decision connection", decision), labeled("Model (optional)", decisionModel, undefined, MODEL_MORE));
     }
     const room = select(connectionChoices("Same as the story planner"), settings.roomConnectionId ?? "");
-    const roomModel = text(settings.roomModel ?? "", MODEL_HINT);
+    const roomModel = text2(settings.roomModel ?? "", MODEL_HINT);
     const roomUses = el("p", "gm-uses");
     role("❖", "Room reader", "When you open it", "When you open Read the Room under a reply, it retells that reply in plain words, with a few things you could do next.", "One small request each time you open it on a new reply, and none if you don’t. A fast, cheap model is plenty. It only sees what you can already see, so it can’t spoil anything.", labeled("Connection", room), labeled("Read the Room model", roomModel, undefined, MODEL_MORE), roomUses);
     const backup = select(connectionChoices("None"), settings.backupId ?? "");
@@ -1530,11 +1552,11 @@ function setup(ctx) {
         notify(error instanceof Error ? error.message : String(error), "error");
         return;
       }
-      status.textContent = "Saved.";
+      status2.textContent = "Saved.";
       refresh();
     };
-    for (const part of [roles, moves, scenes, screen, cost.root])
-      part.addEventListener("change", () => {
+    for (const part2 of [roles, moves, scenes, screen, cost.root])
+      part2.addEventListener("change", () => {
         save();
       });
     body.append(roles, moves, scenes, screen, cost.root);
@@ -1583,13 +1605,13 @@ function setup(ctx) {
     }, 0);
   });
   let stories = [];
-  function openChat(chatId) {
+  function openChat(chatId2) {
     const surfaces = ctx.host?.surfaces;
     if (surfaces) {
-      Promise.resolve(surfaces.invoke({ kind: "route", id: "/chat/:chatId" }, { chatId })).catch((error) => notify(error instanceof Error ? error.message : String(error), "error"));
+      Promise.resolve(surfaces.invoke({ kind: "route", id: "/chat/:chatId" }, { chatId: chatId2 })).catch((error) => notify(error instanceof Error ? error.message : String(error), "error"));
       return;
     }
-    history.pushState(null, "", `/chat/${encodeURIComponent(chatId)}`);
+    history.pushState(null, "", `/chat/${encodeURIComponent(chatId2)}`);
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
   function storyList(className) {
@@ -1659,8 +1681,8 @@ function setup(ctx) {
   } catch {
     mount = null;
   }
-  const pill = (className, text, action) => {
-    const node = el("span", className, text);
+  const pill = (className, text2, action) => {
+    const node = el("span", className, text2);
     node.setAttribute("role", "button");
     node.tabIndex = 0;
     node.hidden = true;
@@ -1745,11 +1767,11 @@ function setup(ctx) {
     }
   }
   const rooms = new Map;
-  function readRoom(chatId, messageId, key, redraw) {
+  function readRoom(chatId2, messageId, key, redraw) {
     if (rooms.has(key))
       return;
     rooms.set(key, { loading: true });
-    rpc.request("readRoom", { chatId, messageId }, 130000).then((reading) => {
+    rpc.request("readRoom", { chatId: chatId2, messageId }, 130000).then((reading) => {
       rooms.set(key, reading);
     }).catch((error) => {
       rooms.set(key, { error: error instanceof Error ? error.message : String(error) });
@@ -1853,14 +1875,14 @@ function setup(ctx) {
           }
         } else if (reading && "error" in reading) {
           drawer.append(el("p", "gm-tome-about", `Couldn’t read the scene this time: ${reading.error}`));
-          const again = el("button", "gm-tome-pill subtle", "Try again");
-          again.type = "button";
-          again.addEventListener("click", () => {
+          const again2 = el("button", "gm-tome-pill subtle", "Try again");
+          again2.type = "button";
+          again2.addEventListener("click", () => {
             rooms.delete(roomKey);
             readRoom(view.chatId, tome.messageId, roomKey, redraw);
             redraw();
           });
-          drawer.append(again);
+          drawer.append(again2);
         } else {
           drawer.append(el("p", "gm-tome-about", "Reading the scene…"));
           readRoom(view.chatId, tome.messageId, roomKey, redraw);
@@ -1931,9 +1953,9 @@ function setup(ctx) {
         const list = el("div", "gm-tome-items");
         for (const item of active.items) {
           const row = el("div", `gm-tome-item${item.highlight ? " highlight" : ""}`);
-          const text = el("div", "gm-tome-item-text");
-          text.append(el("span", "gm-tome-item-label", item.label), ...item.detail ? [document.createTextNode(item.detail)] : []);
-          row.append(el("span", "gm-tome-badge", item.badge), text);
+          const text2 = el("div", "gm-tome-item-text");
+          text2.append(el("span", "gm-tome-item-label", item.label), ...item.detail ? [document.createTextNode(item.detail)] : []);
+          row.append(el("span", "gm-tome-badge", item.badge), text2);
           list.append(row);
         }
         card.append(list);
@@ -2144,8 +2166,8 @@ function setup(ctx) {
   };
 }
 export {
-  PACE_LABELS,
-  createRpc,
+  setup,
   nextPace,
-  setup
+  createRpc,
+  PACE_LABELS
 };

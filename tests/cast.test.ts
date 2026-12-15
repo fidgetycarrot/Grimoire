@@ -66,7 +66,8 @@ describe('lies that need upkeep', () => {
   test('the narrator hears of the player\'s lie only when someone who was told is in the scene; others\' lies stay secret', () => {
     const nb = validateNotebook({ ...sampleNotebook(), covers: [lie(), lie({ id: 'ring-alibi', by: 'harbor-master', told: ['mira'], said: 'he was at the shrine all night', hides: 'the theft' })] });
     const text = note(nb);
-    expect(text).toContain('The player character told Mira: "his stomach was upset", to cover why he took so long upstairs. They remember it;');
+    expect(text).toContain('The player character told Mira: "his stomach was upset". They remember it;');
+    expect(text).not.toContain('why he took so long upstairs');
     expect(text).not.toContain('shrine all night');
     expect(note(nb, { recent: 'Cole waves.' })).not.toContain('stomach');
     const out = structuredClone(nb); out.covers[0].status = 'exposed';
@@ -218,5 +219,22 @@ describe('when the preset plans the story', () => {
     expect(light).toContain('The player character told Mira: "I was at the inn all night"');
     expect(light).toContain('Already out in the open (people know it now; keep to it): The ferry is mortgaged to the harbor office.');
     expect(light).toContain('- Cole:');
+    expect(light).not.toContain('the docks');
+  });
+});
+
+describe('what fits in the private note', () => {
+  test('four long profiles keep all four voices and leave hidden causes out', () => {
+    const nb = sampleNotebook();
+    for (const p of nb.people.slice(0, 4)) {
+      p.wants = 'w'.repeat(200); p.doing = 'd'.repeat(200); p.sheet = 's'.repeat(2000);
+      p.voice = 'v'.repeat(200); p.drift = 'a'.repeat(270);
+    }
+    const recent = nb.people.slice(0, 4).map(p => p.name).join(', ');
+    const light = note(nb, { recent, light: true });
+    expect(light.match(/Voice:/g)).toHaveLength(4);
+    expect(light.length).toBeLessThan(6100);
+    for (const t of nb.threads) { t.hint = ''; t.why = 'PRIVATE CAUSE'; }
+    expect(note(nb, { recent })).not.toContain('PRIVATE CAUSE');
   });
 });
