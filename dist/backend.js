@@ -1,4 +1,124 @@
 // @bun
+// src/sandbox.ts
+var storyMode = (p) => p.planner !== "preset" && p.planner !== "sandbox";
+var MAX_PLACES = 12;
+var clean = (v, limit) => typeof v === "string" ? v.replace(/<[^>]*>|\{\{[^}]*\}\}|[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit) : "";
+var slug = (v) => clean(v, 80).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 41).replace(/^-|-$/g, "");
+var words = (v) => Array.isArray(v) ? v : [];
+function readLife(raw, people) {
+  const places = new Map;
+  for (const v of words(raw)) {
+    if (!v || typeof v !== "object")
+      continue;
+    const place = clean(v.place, 90), id = slug(v.id) || slug(place), now = clean(v.now, 260);
+    if (!id || !place || !now)
+      continue;
+    const later = clean(v.later, 260), hours = Number(v.afterHours);
+    const timed = later && later !== now && Number.isFinite(hours) && hours > 0;
+    places.set(id, {
+      id,
+      place,
+      now,
+      aliases: [...new Set(words(v.aliases).map((s) => clean(s, 60)).filter(Boolean))].slice(0, 4),
+      people: [...new Set(words(v.people).map(slug).filter((id2) => people.has(id2)))].slice(0, 3),
+      later: timed ? later : "",
+      afterHours: timed ? Math.min(8760, Math.max(1, hours)) : 0,
+      ...Number.isFinite(v.since) && v.since >= 0 ? { since: v.since } : {}
+    });
+  }
+  return [...places.values()].slice(-MAX_PLACES);
+}
+function lifeAt(life, hours) {
+  return life.map((p) => p.later && p.since !== undefined && hours >= p.since + p.afterHours ? { ...p, now: p.later, later: "", afterHours: 0, since: p.since + p.afterHours } : p);
+}
+function updateLife(previous = [], changes = [], hours) {
+  const map = new Map(lifeAt(previous, hours).map((p) => [p.id, p]));
+  for (const p of changes) {
+    const old = previous.find((o) => o.id === p.id);
+    const matches = (a) => a && p.now === a.now && p.later === a.later && p.afterHours === a.afterHours;
+    const same = matches(old) || matches(map.get(p.id));
+    if (same) {
+      map.set(p.id, { ...map.get(p.id), aliases: p.aliases, people: p.people, place: p.place });
+      continue;
+    }
+    map.delete(p.id);
+    map.set(p.id, { ...p, since: hours });
+  }
+  return [...map.values()].slice(-MAX_PLACES);
+}
+var normalize = (s) => s.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function nearby(life, location) {
+  if (!location?.trim())
+    return;
+  const here = " " + normalize(location) + " ";
+  const matches = life.map((p) => ({ p, score: Math.max(0, ...[p.place, ...p.aliases].map(normalize).map((name) => name && here.includes(" " + name + " ") ? name.length : 0)) })).sort((a, b) => b.score - a.score);
+  if (matches[0]?.score && matches[0].score !== matches[1]?.score)
+    return matches[0].p;
+}
+function sandboxQuestions(book, location) {
+  const q = {
+    focus: {
+      type: "choice",
+      instructions: "At the end of the exchange, what has the player chosen to spend time on? A short reply alone says nothing about boredom.",
+      criteria: {
+        engaged: "Enjoying or occupied with the current activity, conversation, shopping, driving, affection, intimacy or quiet company. Let it breathe.",
+        following: "Actively pursuing an opportunity or lead they chose. Stay with it.",
+        free: "Arriving, exploring, looking around, waiting for something to react to, or genuinely out of things to do."
+      }
+    }
+  };
+  if (!location && book.life?.length)
+    q.local_place = {
+      type: "choice",
+      instructions: "Where is the player physically present at the end? A place only mentioned or planned does not count.",
+      criteria: { elsewhere: "Elsewhere or unclear", ...Object.fromEntries(book.life.map((p, i) => ["place_" + i, p.place])) }
+    };
+  return q;
+}
+function visitAfter(book, previous, result, location, hours, reply, allow) {
+  const focus = result?.answers.focus, place = result?.answers.local_place;
+  const choice = focus?.type === "choice" && focus.confidence >= 0.65 ? focus.choice : "";
+  const life = lifeAt(book.life ?? [], hours);
+  const local = location ? nearby(life, location) : place?.type === "choice" && place.confidence >= 0.7 ? life.find((_, i) => place.choice === "place_" + i) : undefined;
+  const here = local?.id ?? "";
+  const visit = { focus: !result ? "free" : choice === "engaged" || choice === "following" || choice === "free" ? choice : "unsure", here };
+  if (!local) {
+    if (allow && result && visit.focus === "free" && (previous?.focus !== "free" || previous.here))
+      visit.exploring = reply;
+    return visit;
+  }
+  if (previous?.here === here)
+    visit.noticed = previous.noticed;
+  if (allow && visit.focus === "free" && visit.noticed !== local.now) {
+    visit.noticed = local.now;
+    visit.cue = reply;
+  }
+  return visit;
+}
+function localNow(book, hours, location, visit) {
+  const life = lifeAt(book.life ?? [], hours);
+  return location ? nearby(life, location) : life.find((p) => p.id === visit?.here);
+}
+function localDetail(book, local) {
+  const voice = book.people.find((p) => p.status === "active" && local.people.includes(p.id) && p.voice && normalize(local.now).includes(normalize(p.name)));
+  return `Only if still at ${local.place}, let this be visible in passing unless the chat changed it: ${local.now}` + (voice ? ` If ${voice.name} speaks, their voice is ${voice.voice.slice(0, 120)}.` : "") + " Leave it there if ignored. Never move it elsewhere or play it twice.";
+}
+function sandboxContext(book, location, visit) {
+  const local = location ? nearby(book.life ?? [], location) : book.life?.find((p) => p.id === visit?.here);
+  const chosen = new Set(book.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
+  const question = [location || local?.place, local?.now].filter(Boolean).join(" ") || "Life around the player";
+  return {
+    ...book,
+    arc: { shape: "conflict", stage: "setup", main: "", turn: "" },
+    story: { question, stakes: "", direction: "", hiddenTruth: [], twist: "", cameOut: book.story.cameOut },
+    threads: book.threads.filter((t) => chosen.has(t.id)),
+    seeds: [],
+    beats: [],
+    life: undefined,
+    happenings: undefined
+  };
+}
+
 // src/clock.ts
 var PARTS = [
   [/\bmidnight\b/i, 0],
@@ -142,9 +262,9 @@ function splitOoc(text) {
   const story = paragraphs.map((p) => p.trim()).filter(Boolean).join(`
 
 `);
-  const words = story.replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean).length;
+  const words2 = story.replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean).length;
   const opens = new RegExp(`^\\s*(?:${BOUNDED.source})`, "i").test(text);
-  return { story, asides, whole: asides.length > 0 && (words === 0 || opens && words < 3) };
+  return { story, asides, whole: asides.length > 0 && (words2 === 0 || opens && words2 < 3) };
 }
 function storyText(text) {
   const split = splitOoc(text);
@@ -445,13 +565,13 @@ function planHistory(turns) {
   const before = turns.slice(0, start);
   if (!before.length)
     return { recent, earlier: [] };
-  const clean = before.map((t) => ({ role: t.role, content: told(t, EARLIER.perTurn) }));
-  const total = clean.reduce((sum, t) => sum + t.content.length, 0);
+  const clean2 = before.map((t) => ({ role: t.role, content: told(t, EARLIER.perTurn) }));
+  const total = clean2.reduce((sum, t) => sum + t.content.length, 0);
   let size = Math.min(Math.max(EARLIER.part, Math.ceil(total / EARLIER.maxParts)), EARLIER.maxPart), perTurn = EARLIER.perTurn;
   const split = () => {
     const parts = [];
     let part = [], used = 0;
-    for (const turn of clean) {
+    for (const turn of clean2) {
       const piece = turn.content.length > perTurn ? `${turn.content.slice(0, perTurn - 1)}\u2026` : turn.content;
       if (part.length && used + piece.length > size) {
         parts.push(part);
@@ -699,7 +819,7 @@ var plain = (v, max) => {
   const s = (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").replace(/<\s*\/?\s*[a-z][a-z0-9:-]*(?:\s[^>]*|\/?)>/gi, " ").replace(/\{\{|\}\}|<%|%>/g, "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
   return s.length <= max ? s : `${s.slice(0, max - 1).replace(/\s+\S*$/, "")}\u2026`;
 };
-var slug = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036F]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 41).replace(/-+$/, "");
+var slug2 = (v) => (typeof v === "string" || typeof v === "number" ? String(v) : "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036F]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 41).replace(/-+$/, "");
 var count = (v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 1e7 ? v : undefined;
 var truthy = (v) => v === true || /^(true|yes|1)$/i.test(String(v ?? ""));
 var end = (text) => `${text.trim().replace(/[.!?]+$/, "")}.`;
@@ -744,16 +864,16 @@ function tidyHappenings(value, who, threads) {
     const h = record2(raw), notice = plain(h.notice ?? h.hook ?? h.text, 300);
     if (!notice)
       continue;
-    let id = slug(h.id) || slug(notice).slice(0, 30) || `happening-${out.length + 1}`, n = 2;
+    let id = slug2(h.id) || slug2(notice).slice(0, 30) || `happening-${out.length + 1}`, n = 2;
     while (seen.has(id))
       id = `${id.slice(0, 37)}-${n++}`;
     seen.add(id);
     const trail = array(h.trail ?? h.finds).map((x) => plain(typeof x === "string" ? x : record2(x).text, 300)).filter(Boolean).slice(0, ROADSIDE.trail);
-    const toneWord = slug(h.tone), tone = TONES.includes(toneWord) ? toneWord : TONE_WORDS[toneWord] ?? "strange";
+    const toneWord = slug2(h.tone), tone = TONES.includes(toneWord) ? toneWord : TONE_WORDS[toneWord] ?? "strange";
     const size = /teeth|big|large|major|serious|danger|dark/i.test(plain(h.size, 30)) ? "teeth" : "small";
-    const ties = [...new Set(array(h.ties).map((x) => who.get(slug(x)) ?? threads.get(slug(x))).filter((x) => !!x))].slice(0, 4);
-    const statusWord = slug(h.status), status = STATUSES.includes(statusWord) ? statusWord : STATUS_WORDS[statusWord] ?? "ready";
-    const thread = threads.get(slug(h.thread));
+    const ties = [...new Set(array(h.ties).map((x) => who.get(slug2(x)) ?? threads.get(slug2(x))).filter((x) => !!x))].slice(0, 4);
+    const statusWord = slug2(h.status), status = STATUSES.includes(statusWord) ? statusWord : STATUS_WORDS[statusWord] ?? "ready";
+    const thread = threads.get(slug2(h.thread));
     out.push({
       id,
       notice,
@@ -899,16 +1019,16 @@ function carryProgress(result, newer) {
 function usable(h) {
   return h.status === "ready" && (h.trail.length > 0 || !!h.returning);
 }
-function readyCount(list) {
-  return (list ?? []).filter(usable).length;
+function readyCount(list, sandbox = false) {
+  return (list ?? []).filter((h) => usable(h) && (!sandbox || !h.loud)).length;
 }
-function happeningsNeeded(list) {
-  return Math.max(0, ROADSIDE.minimum - readyCount(list));
+function happeningsNeeded(list, sandbox = false) {
+  return Math.max(0, ROADSIDE.minimum - readyCount(list, sandbox));
 }
 function activeHappening(notebook) {
   return (notebook.happenings ?? []).find((h) => h.status === "out" || h.status === "following");
 }
-function chooseHappening(notebook, reply, random) {
+function chooseHappening(notebook, reply, random, sandbox = false) {
   const list = notebook.happenings ?? [];
   if (!list.length || activeHappening(notebook) || reply < ROADSIDE.gap)
     return null;
@@ -916,7 +1036,7 @@ function chooseHappening(notebook, reply, random) {
   if (reply - last < ROADSIDE.gap)
     return null;
   const stalled = notebook.rhythm === "stalled";
-  const ready = list.filter((h) => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || stalled));
+  const ready = list.filter((h) => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || !sandbox && stalled));
   if (!ready.length || random() >= ROADSIDE.chance)
     return null;
   const lastTone = [...list].filter((h) => h.at !== undefined).sort((a, b) => b.at - a.at)[0]?.tone;
@@ -1064,7 +1184,7 @@ function happeningLines(notebook, reply, options) {
   if (h.status === "out" && h.shownAt === undefined) {
     if (!options.offer || notebook.rhythm !== "calm" && notebook.rhythm !== "stalled" || reply - (h.at ?? reply) >= ROADSIDE.wait)
       return [];
-    const loud = (h.loud || h.returning) && notebook.rhythm === "stalled";
+    const loud = !options.sandbox && (h.loud || h.returning) && notebook.rhythm === "stalled";
     if (loud)
       return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
     if (h.returning && h.again)
@@ -1362,6 +1482,7 @@ function validateNotebook(value) {
     taste: input.taste === undefined ? [] : [...new Set(list(input.taste, "taste", 6).filter((x) => typeof x === "string").map((x) => x.replace(/\s+/g, " ").trim().slice(0, LIMITS.short)).filter(Boolean))],
     recap: input.recap === undefined ? "" : text(input.recap, "recap", LIMITS.text),
     ...input.mystery ? { mystery: validateMystery(input.mystery, personIds, threadIds) } : {},
+    ...Array.isArray(input.life) ? { life: readLife(input.life, personIds) } : {},
     ...input.happenings !== undefined ? { happenings: validateHappenings(input.happenings, personIds, threadIds) } : {}
   };
 }
@@ -1404,6 +1525,12 @@ function mergeRevision(previous, revised, now, options = {}) {
       failMerge(`Seed "${seed.id}" was already planted and can't go back to waiting.`);
   }
   const fresh = withoutTimes(holdStage(previous, holdTurn(previous, revised), moment(now)));
+  if (options.worldAt !== undefined)
+    fresh.life = updateLife(previous.life, fresh.life, options.worldAt);
+  else if (previous.life)
+    fresh.life = previous.life;
+  else
+    delete fresh.life;
   fresh.people = fresh.people.map((p) => {
     const old = previous.people.find((x) => x.id === p.id), { driftAt: _d, ...rest2 } = p;
     return { ...rest2, own: old?.own ?? "", ...p.drift && old?.drift === p.drift && old.driftAt !== undefined ? { driftAt: old.driftAt } : {} };
@@ -1426,15 +1553,15 @@ function mergeRevision(previous, revised, now, options = {}) {
 }
 var ALONE_STEP_ID = "left-alone";
 function aloneOf(a, path) {
-  const words = (v, p) => typeof v === "string" ? v.trim().slice(0, 400) : v === undefined || v === null ? "" : (() => {
+  const words2 = (v, p) => typeof v === "string" ? v.trim().slice(0, 400) : v === undefined || v === null ? "" : (() => {
     throw new NotebookError(`${p} must be text.`);
   })();
   const landed = a.landed === "good" || a.landed === "mixed" || a.landed === "bad" ? a.landed : undefined;
   return {
     lean: a.lean === "threat" ? "threat" : "ordinary",
-    good: words(a.good, `${path}.good`),
-    mixed: words(a.mixed, `${path}.mixed`),
-    bad: words(a.bad, `${path}.bad`),
+    good: words2(a.good, `${path}.good`),
+    mixed: words2(a.mixed, `${path}.mixed`),
+    bad: words2(a.bad, `${path}.bad`),
     ...landed ? { landed } : {},
     ...typeof a.landedAt === "number" && Number.isInteger(a.landedAt) && a.landedAt >= 0 ? { landedAt: a.landedAt } : {}
   };
@@ -1454,6 +1581,8 @@ function carryAlone(old, thread) {
 }
 function keepTimes(previous, edited, now) {
   const { mystery: _m, happenings: _h, ...fresh } = withoutTimes(edited), mystery = carryMysteryTimes(previous.mystery, edited.mystery), happenings = carryHappeningTimes(previous.happenings, edited.happenings);
+  if (edited.life)
+    fresh.life = updateLife(previous.life?.filter((p) => edited.life.some((l) => l.id === p.id)), edited.life, moment(now).hours);
   return stamp({ ...fresh, ...mystery ? { mystery } : {}, ...happenings ? { happenings } : {}, story: { ...fresh.story, cameOut: carryRevealed(previous, fresh.story.cameOut) }, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map((thread) => {
     const old = previous.threads.find((t) => t.id === thread.id);
     return { ...thread, ...old?.alone?.landed && thread.alone ? { alone: { ...thread.alone, landed: old.alone.landed, ...old.alone.landedAt !== undefined ? { landedAt: old.alone.landedAt } : {} } } : {}, ...old?.startAt !== undefined ? { startAt: old.startAt } : {}, ...old?.startReply !== undefined ? { startReply: old.startReply } : {}, steps: thread.steps.map((step) => {
@@ -1466,6 +1595,7 @@ function withoutTimes(notebook) {
   const { startReply: _arcStart, opening: _opening, ...arc } = notebook.arc;
   return {
     ...notebook,
+    ...notebook.life ? { life: notebook.life.map(({ since, ...p }) => p) } : {},
     ...notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {},
     ...notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {},
     arc,
@@ -1477,6 +1607,8 @@ function withoutTimes(notebook) {
 }
 function stamp(notebook, now) {
   const m = moment(now), reply = m.reply;
+  if (notebook.life?.some((p) => p.since === undefined))
+    notebook = { ...notebook, life: notebook.life.map((p) => ({ ...p, since: p.since ?? m.hours })) };
   if (reply !== undefined && notebook.people.some((p) => p.drift && p.driftAt === undefined))
     notebook = { ...notebook, people: notebook.people.map((p) => p.drift && p.driftAt === undefined ? { ...p, driftAt: reply } : p) };
   const seeds = reply === undefined ? notebook.seeds : notebook.seeds.map((seed) => ({
@@ -1617,7 +1749,7 @@ var MYSTERY = Object.freeze({ clues: 12, minClues: 6, minTrue: 4, minFalse: 1, s
 var record4 = (v) => v && typeof v === "object" && !Array.isArray(v) ? v : {};
 var array2 = (v) => Array.isArray(v) ? v : v === undefined || v === null || v === "" ? [] : [v];
 var plain2 = (v, max = 600) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
-var slug2 = (v) => plain2(v, 80).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+var slug3 = (v) => plain2(v, 80).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
 var same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 var VERDICT = { right: "right", correct: "right", true: "right", solved: "right", partly: "partly", partial: "partly", partially: "partly", close: "partly", wrong: "wrong", incorrect: "wrong", false: "wrong" };
 function overlayMystery(base, changes) {
@@ -1626,7 +1758,7 @@ function overlayMystery(base, changes) {
   const c = record4(changes), out = structuredClone(base);
   const clues = [...base.clues];
   for (const item of array2(c.clues)) {
-    const raw = record4(item), id2 = slug2(raw.id), at = clues.findIndex((x) => x.id === id2);
+    const raw = record4(item), id2 = slug3(raw.id), at = clues.findIndex((x) => x.id === id2);
     if (at >= 0)
       clues[at] = { ...clues[at], ...raw, id: id2 };
     else
@@ -1635,7 +1767,7 @@ function overlayMystery(base, changes) {
   out.clues = clues;
   const suspects = [...base.suspects];
   for (const item of array2(c.suspects)) {
-    const raw = record4(item), at = suspects.findIndex((x) => x.person === slug2(raw.person));
+    const raw = record4(item), at = suspects.findIndex((x) => x.person === slug3(raw.person));
     if (at >= 0)
       suspects[at] = { ...suspects[at], ...raw, person: suspects[at].person };
     else
@@ -1652,11 +1784,11 @@ function tidyMystery(value, who, threads, previous) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return previous ? structuredClone(previous) : undefined;
   const input = record4(value), truth = record4(input.truth);
-  const person = (v) => who.get(slug2(v)) ?? "";
+  const person = (v) => who.get(slug3(v)) ?? "";
   const seen = new Set;
   const clues = array2(input.clues).map((raw) => {
     const c = record4(raw), text2 = plain2(c.text ?? c.detail, 300);
-    let id2 = slug2(c.id) || slug2(text2).slice(0, 30) || "clue";
+    let id2 = slug3(c.id) || slug3(text2).slice(0, 30) || "clue";
     for (let n = 2;seen.has(id2); n++)
       id2 = `${id2.replace(/-\d+$/, "")}-${n}`;
     seen.add(id2);
@@ -1691,7 +1823,7 @@ function tidyMystery(value, who, threads, previous) {
     how: plain2(input.how ?? truth.how, 500),
     why: plain2(input.why ?? truth.why, 500),
     ifUnsolved: plain2(input.ifUnsolved, 400),
-    thread: threads.get(slug2(input.thread)) ?? previous?.thread ?? "",
+    thread: threads.get(slug3(input.thread)) ?? previous?.thread ?? "",
     suspects: suspects.slice(0, MYSTERY.suspects),
     clues: clues.slice(0, MYSTERY.clues + 4),
     theories,
@@ -2005,9 +2137,9 @@ function settleMystery(notebook) {
   const told2 = notebook.story.cameOut.some((r) => same(r.text, m.answer));
   return told2 ? notebook : { ...notebook, story: { ...notebook.story, hiddenTruth: notebook.story.hiddenTruth.filter((t) => !same(t, m.answer)), cameOut: [...notebook.story.cameOut, { text: m.answer }].slice(-12) } };
 }
-var words = (text2) => new Set(text2.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3 && !["with", "from", "that", "this", "near", "room", "when", "where", "into", "their", "them", "they", "have", "someone", "something", "about", "after", "before", "while", "there"].includes(w)));
+var words2 = (text2) => new Set(text2.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 3 && !["with", "from", "that", "this", "near", "room", "when", "where", "into", "their", "them", "they", "have", "someone", "something", "about", "after", "before", "while", "there"].includes(w)));
 var shared = (a, b) => {
-  const x = words(a), y = words(b);
+  const x = words2(a), y = words2(b);
   return [...x].filter((w) => y.has(w)).length;
 };
 var overlap = (a, b) => shared(a, b) > 0;
@@ -2156,10 +2288,10 @@ function liveClock(saved, values, types) {
     clock2.label = labels.join(", ").slice(0, 160);
   return { clock: clock2, sources };
 }
-var words2 = (text2) => text2.trim().length >= 3;
+var words3 = (text2) => text2.trim().length >= 3;
 var end3 = (text2) => `${text2.trim().replace(/[.!?]+$/, "")}.`;
 function mentioned(person, text2) {
-  return [person.name, ...person.aliases].filter(words2).some((name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text2));
+  return [person.name, ...person.aliases].filter(words3).some((name) => new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "iu").test(text2));
 }
 function presentPeople(notebook, narrated, trackerPresent) {
   const where = spaces(trackerPresent?.trim() ? trackerPresent : narrated);
@@ -2246,19 +2378,47 @@ function lightNote(input) {
   const guided = !!input.guided, m = typeof input.now === "number" ? { hours: input.now } : input.now;
   const parts = [];
   const head = ["Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story. I never supply the player\u2019s words or decisions, or treat private thoughts as requests."];
+  const sandbox = !!input.sandbox, visit = input.visit;
+  const resting = sandbox && (visit?.focus === "engaged" || visit?.focus === "unsure" || input.pace === "quiet" || ["peak", "aftermath", "rising"].includes(notebook.rhythm));
+  if (sandbox && !guided) {
+    head.push("Sandbox. Follow the player\u2019s latest action. People have lives of their own. Let them act and leave the player free to react or walk away. No compulsory objective, invented urgency or reminders of abandoned leads.");
+    if (input.layout)
+      head.push(input.layout);
+    if (input.skipHours)
+      head.push(`About ${describeDuration(input.skipHours)} have passed. Open after that gap.`);
+    if (input.goon)
+      head.push("Give adult attraction, explicit intimacy and its aftermath full room alongside everyday life. Respect each person\u2019s initiative and boundaries. No quota.");
+    if (input.intimate)
+      head.push(input.goon ? GOON_INTIMATE : INTIMATE);
+    else if (input.scene)
+      head.push("Stay with this intimate scene at its own pace. Only developments that belong inside it fit here.");
+    else if (resting && !input.push)
+      head.push("Stay with what they are enjoying or doing. Let ordinary pleasures, company and conversation breathe without introducing a new diversion.");
+  }
   if (guided)
     head.push(GUIDED);
   const wishes = (input.notes ?? []).map((n) => n.trim()).filter(Boolean).slice(0, 8);
   if (wishes.length)
     head.push(`The player's standing wishes for this story: ${wishes.map(end3).join(" ")}`.slice(0, 900));
   if (input.push && !guided)
-    head.push(...pushLines(input.push), ...input.push.look ? [] : ["My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere."]);
+    head.push(...pushLines(input.push), ...input.push.look ? [] : sandbox ? ["Use one opportunity rooted in this place or a choice someone here remembers. Stop before deciding for the player."] : ["My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere."]);
   const hold = guided || input.intimate || input.scene || input.reworking;
-  const around = hold ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !input.push && !input.noNewHappening && input.pace !== "quiet", mystery: notebook.mystery?.status === "open" });
-  const side = hold || input.push || around.length ? undefined : presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map((p) => p.id) });
-  if (side) {
+  const pause = sandbox && (input.push || resting && visit?.focus !== "following");
+  const around = hold || pause ? [] : happeningLines(notebook, m.reply ?? 0, { sandbox, offer: (!sandbox || visit?.focus === "free") && !input.push && !input.noNewHappening && input.pace !== "quiet", mystery: notebook.mystery?.status === "open" });
+  const side = hold || input.push || around.length || sandbox && (visit?.focus !== "following" || !input.open?.length || input.pace === "quiet") ? undefined : presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map((p) => p.id) });
+  if (side && sandbox) {
+    if (input.open?.includes(side.step.id))
+      around.push(`Only while the player keeps pursuing this here, show the next detail: ${end3(fit(side.step.sign, 280))} If they turn away, leave it behind.`);
+  } else if (side) {
     const { thread, step } = side;
     around.push(`A side storyline the player chose to follow: ${thread.title}. I show only this now: ${end3(fit(step.sign, 320))}${step.cost ? ` It comes with a catch: ${end3(fit(step.cost, 200))}` : ""} I stop there. The player's response is theirs.`);
+  }
+  if (sandbox && !hold && !resting && !input.push && !around.length && visit?.focus !== "following") {
+    const local = localNow(notebook, m.hours, input.location, visit);
+    if (local && (!visit || visit.here === local.id && visit.cue !== undefined && visit.cue === m.reply && visit.noticed === local.now))
+      head.push(localDetail(notebook, local));
+    else if (visit?.exploring !== undefined && visit.exploring === m.reply || notebook.rhythm === "stalled" || input.pace === "fast" || !visit)
+      head.push("If they are looking for something to react to, let a local take one small initiative rooted in what they are already doing. Leave room to ignore it.");
   }
   head.push(...around);
   parts.push(head);
@@ -2336,7 +2496,7 @@ function leadOf(notebook, now, state) {
 }
 var leadComing = (lead) => !!lead && !lead.holding && !lead.waiting;
 function buildNote(input) {
-  if (input.light)
+  if (input.light || input.sandbox)
     return lightNote(input);
   const { notebook, pace, now } = input, lines = [], vital = new Set;
   const must = (text2) => {
@@ -2459,10 +2619,10 @@ function buildNote(input) {
   for (const line of around)
     must(line);
   const shown = new Set(developments.map((d) => d.thread.id));
-  const nearby = quiet || asked2 ? [] : notebook.threads.filter((t) => t.status === "open" && !shown.has(t.id) && !held.has(t.id) && t.people.some((p) => present.some((person) => person.id === p))).slice(0, 3 - developments.length);
-  if (nearby.length) {
+  const nearby2 = quiet || asked2 ? [] : notebook.threads.filter((t) => t.status === "open" && !shown.has(t.id) && !held.has(t.id) && t.people.some((p) => present.some((person) => person.id === p))).slice(0, 3 - developments.length);
+  if (nearby2.length) {
     lines.push("Open threads near this scene, which I keep in mind (nothing is due from them):");
-    for (const thread of nearby)
+    for (const thread of nearby2)
       lines.push(`- ${thread.title}: ${about(thread)}`);
   }
   if (present.length) {
@@ -2640,12 +2800,12 @@ function followRate(log) {
 
 // src/layout.ts
 var GENERIC = new Set(["the", "a", "an", "of", "in", "on", "at", "to", "and", "house", "home", "residence", "building", "room", "floor", "level", "inside", "outside", "near", "by", "main"]);
-var words3 = (s) => s.toLowerCase().replace(/['\u2019]s\b/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at", "to", "and"].includes(w));
+var words4 = (s) => s.toLowerCase().replace(/['\u2019]s\b/g, "").split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at", "to", "and"].includes(w));
 var within = (name, place) => {
-  const w = words3(name);
+  const w = words4(name);
   return w.length > 0 && w.every((x) => place.has(x));
 };
-var names = (b, place) => [b.name, ...b.aliases].some((n) => within(n, place) || words3(n).some((w) => !GENERIC.has(w) && w.length > 2 && place.has(w)));
+var names = (b, place) => [b.name, ...b.aliases].some((n) => within(n, place) || words4(n).some((w) => !GENERIC.has(w) && w.length > 2 && place.has(w)));
 function roomIn(b, place) {
   let best = null;
   for (const floor of b.floors)
@@ -2653,7 +2813,7 @@ function roomIn(b, place) {
       for (const n of [room.name, ...room.aliases]) {
         if (!within(n, place))
           continue;
-        const size = words3(n).length;
+        const size = words4(n).length;
         if (!best || size > best.size)
           best = { floor, room, size };
       }
@@ -2662,7 +2822,7 @@ function roomIn(b, place) {
 function whereabouts(buildings, location, last) {
   if (!location || !buildings.length)
     return null;
-  const place = new Set(words3(location));
+  const place = new Set(words4(location));
   const named = buildings.filter((b) => names(b, place));
   const order = [...named.length ? named : buildings].sort((a, b) => (b.id === last ? 1 : 0) - (a.id === last ? 1 : 0));
   for (const b of order) {
@@ -2704,7 +2864,7 @@ function plainBlock(value, max) {
 `).trim();
   return s.length <= max ? s : `${s.slice(0, max - 1).replace(/\s+\S*$/, "")}\u2026`;
 }
-function slug3(value) {
+function slug4(value) {
   return String(typeof value === "string" || typeof value === "number" ? value : "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036F]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 41).replace(/-+$/, "");
 }
 function ids(items, prefix) {
@@ -2741,7 +2901,7 @@ var RHYTHM2 = { climax: "peak", building: "rising", tense: "rising", cooldown: "
 function tidyNotebook(value, previous) {
   const input = record5(value), story = record5(input.story);
   let people = ids(array3(input.people).map((raw) => {
-    const p = record5(raw), name = plain3(p.name, 80) || human(slug3(p.id)), id2 = slug3(p.id) || slug3(name);
+    const p = record5(raw), name = plain3(p.name, 80) || human(slug4(p.id)), id2 = slug4(p.id) || slug4(name);
     return {
       id: id2,
       name,
@@ -2772,7 +2932,7 @@ function tidyNotebook(value, previous) {
   const who = new Map;
   for (const p of people)
     for (const key of [p.id, p.name, ...p.aliases])
-      who.set(slug3(key), p.id);
+      who.set(slug4(key), p.id);
   const clockNow = previous ? absoluteHours(previous.clock) : NaN;
   const waitHours = (hours, speed) => {
     if (!Number.isFinite(hours))
@@ -2784,15 +2944,15 @@ function tidyNotebook(value, previous) {
     return Math.max(hours, 0);
   };
   let threads = ids(array3(input.threads).map((raw) => {
-    const t = record5(raw), id2 = slug3(t.id) || slug3(t.title), speed = pick(t.speed, ["urgent", "steady", "slow"], SPEED, "steady");
+    const t = record5(raw), id2 = slug4(t.id) || slug4(t.title), speed = pick(t.speed, ["urgent", "steady", "slow"], SPEED, "steady");
     const status = pick(t.status, ["open", "paused", "closed"], THREAD, "open");
     const steps = ids(array3(t.steps).map((rawStep) => {
       const s = record5(rawStep), hours = typeof s.afterHours === "number" ? s.afterHours : parseFloat(String(s.afterHours ?? ""));
       const text2 = plain3(s.text) || plain3(s.sign);
       const opening = plain3(s.opening, 240), cost = plain3(s.cost, 300);
-      const needs = [...new Set(array3(s.with).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 4);
+      const needs = [...new Set(array3(s.with).map((x) => who.get(slug4(x))).filter((x) => !!x))].slice(0, 4);
       return {
-        id: slug3(s.id) || slug3(text2).slice(0, 30),
+        id: slug4(s.id) || slug4(text2).slice(0, 30),
         text: text2,
         sign: plain3(s.sign),
         afterHours: waitHours(hours, speed),
@@ -2808,7 +2968,7 @@ function tidyNotebook(value, previous) {
       speed,
       why: plain3(t.why),
       hint: plain3(t.hint),
-      people: [...new Set(array3(t.people).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 8),
+      people: [...new Set(array3(t.people).map((x) => who.get(slug4(x))).filter((x) => !!x))].slice(0, 8),
       status,
       closedReason: plain3(t.closedReason, LIMITS.short) || (status === "closed" ? "Resolved in the story" : ""),
       ifFollowed: plain3(t.ifFollowed),
@@ -2845,11 +3005,11 @@ function tidyNotebook(value, previous) {
     t.steps = cap(t.steps, LIMITS.steps, (s) => (kept.has(s.id) ? 4 : 0) + (s.status !== "waiting" ? 2 : 0));
     t.people = t.people.filter((id2) => people.some((p) => p.id === id2));
   }
-  const threadIds = new Set(threads.map((t) => t.id)), byTitle = new Map(threads.map((t) => [slug3(t.title), t.id]));
+  const threadIds = new Set(threads.map((t) => t.id)), byTitle = new Map(threads.map((t) => [slug4(t.title), t.id]));
   let beats = ids(array3(input.beats).map((raw) => {
-    const b = record5(raw), text2 = plain3(b.text), thread = slug3(b.thread);
+    const b = record5(raw), text2 = plain3(b.text), thread = slug4(b.thread);
     return {
-      id: slug3(b.id) || slug3(text2).slice(0, 30),
+      id: slug4(b.id) || slug4(text2).slice(0, 30),
       text: text2,
       purpose: plain3(b.purpose),
       conditions: plain3(b.conditions),
@@ -2874,14 +3034,14 @@ function tidyNotebook(value, previous) {
   };
   beats = retire(beats, (b) => b.status !== "possible", 6);
   beats = cap(beats, LIMITS.beats, (b) => b.status === "possible" ? 4 : b.status === "happened" ? 2 : 0);
-  const linkable = new Map([...threads.map((t) => [t.id, t.id]), ...threads.map((t) => [slug3(t.title), t.id]), ...beats.map((b) => [b.id, b.id]), ["turn", "turn"]]);
+  const linkable = new Map([...threads.map((t) => [t.id, t.id]), ...threads.map((t) => [slug4(t.title), t.id]), ...beats.map((b) => [b.id, b.id]), ["turn", "turn"]]);
   let seeds = ids(array3(input.seeds).map((raw) => {
     const s = record5(raw), detail = plain3(s.detail, LIMITS.short) || plain3(s.text, LIMITS.short);
     return {
-      id: slug3(s.id) || slug3(detail).slice(0, 30),
+      id: slug4(s.id) || slug4(detail).slice(0, 30),
       detail,
       payoff: plain3(s.payoff),
-      pays: linkable.get(slug3(s.pays)) ?? "",
+      pays: linkable.get(slug4(s.pays)) ?? "",
       status: pick(s.status, ["waiting", "planted", "paid", "echo", "dropped"], { mentioned: "planted", shown: "planted", used: "paid", "paid-off": "paid", resolved: "paid", done: "paid", offscreen: "echo", background: "echo", rumor: "echo", news: "echo", cancelled: "dropped", skipped: "dropped" }, "waiting")
     };
   }).filter((s) => s.detail), "seed");
@@ -2897,15 +3057,15 @@ function tidyNotebook(value, previous) {
   seeds = retire(seeds, (s) => s.status === "paid" || s.status === "dropped", 4);
   seeds = cap(seeds, LIMITS.seeds, (s) => (s.status === "planted" || s.status === "echo" ? 6 : s.status === "waiting" ? 4 : 0) + (keptSeeds.has(s.id) ? 1 : 0));
   const teller = (v) => {
-    const w = slug3(v);
+    const w = slug4(v);
     return ["player", "user", "you", "pc", "player-character", "protagonist"].includes(w) ? "player" : who.get(w) ?? "";
   };
   let covers2 = ids(array3(input.covers).map((raw) => {
     const c2 = record5(raw), said = plain3(c2.said, LIMITS.short) || plain3(c2.lie, LIMITS.short) || plain3(c2.text, LIMITS.short);
     return {
-      id: slug3(c2.id) || slug3(said).slice(0, 30),
+      id: slug4(c2.id) || slug4(said).slice(0, 30),
       by: teller(c2.by),
-      told: [...new Set(array3(c2.told).map((x) => who.get(slug3(x))).filter((x) => !!x))].slice(0, 8),
+      told: [...new Set(array3(c2.told).map((x) => who.get(slug4(x))).filter((x) => !!x))].slice(0, 8),
       said,
       hides: plain3(c2.hides, LIMITS.short) || plain3(c2.truth, LIMITS.short),
       status: pick(c2.status, ["holding", "strained", "exposed"], { active: "holding", intact: "holding", believed: "holding", open: "holding", doubted: "strained", suspected: "strained", cracking: "strained", shaky: "strained", revealed: "exposed", discovered: "exposed", "found-out": "exposed", blown: "exposed", caught: "exposed", broken: "exposed", closed: "exposed" }, "holding")
@@ -2931,7 +3091,7 @@ function tidyNotebook(value, previous) {
   let buildings = ids(array3(input.buildings).map((raw) => {
     const b = record5(raw), name = str(b.name, 80);
     return {
-      id: slug3(b.id) || slug3(name).slice(0, 30),
+      id: slug4(b.id) || slug4(name).slice(0, 30),
       name,
       aliases: array3(b.aliases).map((a2) => str(a2, 60)).filter(Boolean).slice(0, 6),
       floors: array3(b.floors).map((f) => {
@@ -2975,7 +3135,7 @@ function tidyNotebook(value, previous) {
   const STAGE_WORDS = { introduction: "ki", development: "sho", shou: "sho", turn: "ten", twist: "ten", conclusion: "ketsu", reconciliation: "ketsu", together: "ketsu", risingaction: "rising", build: "rising", resolve: "resolution", aftermath: "resolution" };
   const named = STAGES[shape].includes(stageWord) ? stageWord : STAGE_WORDS[stageWord];
   const stage = named && STAGES[shape].includes(named) ? named : previous && previous.arc.shape === shape ? previous.arc.stage : STAGES[shape][0];
-  const mainWord = slug3(a.main), main = threadIds.has(mainWord) ? mainWord : byTitle.get(mainWord) ?? (!mainWord && previous && threadIds.has(previous.arc.main) ? previous.arc.main : "");
+  const mainWord = slug4(a.main), main = threadIds.has(mainWord) ? mainWord : byTitle.get(mainWord) ?? (!mainWord && previous && threadIds.has(previous.arc.main) ? previous.arc.main : "");
   const arc = { shape, stage, turn: plain3(a.turn), main };
   let events = array3(input.events).map((e) => plain3(typeof e === "string" ? e : record5(e).text)).filter(Boolean);
   if (events.length > LIMITS.events) {
@@ -3020,6 +3180,7 @@ function tidyNotebook(value, previous) {
     taste: (Array.isArray(input.taste) ? input.taste.map((x) => plain3(x, LIMITS.short)).filter(Boolean) : previous?.taste ?? []).slice(0, 6),
     recap: plain3(input.recap, LIMITS.text) || previous?.recap || "",
     ...mystery ? { mystery } : {},
+    ...input.life || previous?.life ? { life: input.life ?? previous?.life } : {},
     ...happenings ? { happenings } : {}
   };
 }
@@ -3058,7 +3219,7 @@ var bad = (message) => {
 };
 function checkPush(previous, revised, value, kind, lenient = false) {
   const input = record6(value), from = record6(input.from);
-  const named = (list2, ref) => list2.find((x) => x.id === ref) ?? list2.find((x) => [x.id, x.title, x.name, ...x.aliases ?? []].some((k) => k && slug3(k) === slug3(ref)));
+  const named = (list2, ref) => list2.find((x) => x.id === ref) ?? list2.find((x) => [x.id, x.title, x.name, ...x.aliases ?? []].some((k) => k && slug4(k) === slug4(ref)));
   const thread = named(revised.threads, typeof input.thread === "string" ? input.thread : "")?.id ?? (typeof input.thread === "string" ? input.thread : "");
   const rawKind = typeof from.kind === "string" ? from.kind.toLowerCase() : "";
   const tie = { kind: TIE_KINDS.includes(rawKind) ? rawKind : rawKind === "cameout" ? "revealed" : rawKind, ref: String(from.ref ?? "") };
@@ -3280,6 +3441,15 @@ function withHappenings(plan, notebook, now, happenings) {
   return { questions: { ...plan.questions, ...extra.questions }, marks: { ...plan.marks, ...extra.marks } };
 }
 function quickQuestions(notebook, now, scene = "", light = false, happenings) {
+  if (happenings?.sandbox) {
+    const plan = lightQuestions(notebook, now, scene, true);
+    Object.assign(plan.questions, sandboxQuestions(notebook, happenings.location));
+    for (const [key, question] of Object.entries(plan.questions)) {
+      if (key.startsWith("reach_"))
+        question.instructions = "Only answer yes if the player is actively pursuing this particular lead here and now. No remote reminders. " + question.instructions;
+    }
+    return withHappenings(plan, notebook, now, happenings);
+  }
   if (light)
     return withHappenings(lightQuestions(notebook, now, scene, !!happenings?.on), notebook, now, happenings);
   return withHappenings(fullQuestions(notebook, now, scene), notebook, now, happenings);
@@ -3476,13 +3646,13 @@ function lightQuestions(notebook, now = 0, scene = "", happenings = false) {
   selfQuestions(notebook, now, scene, questions, marks);
   return { questions, marks };
 }
-function quickState(notebook, clock2, playerMessage, latestReply, location) {
+function quickState(notebook, clock2, playerMessage, latestReply, location, sandbox = false) {
   return {
     storyTime: describeClock(clock2),
     ...location ? { location: location.slice(0, 200) } : {},
-    storyQuestion: notebook.story.question,
+    ...!sandbox ? { storyQuestion: notebook.story.question } : {},
     people: notebook.people.filter((p) => p.status === "active").map((p) => p.name),
-    openThreads: notebook.threads.filter((t) => t.status === "open").map((t) => t.title),
+    openThreads: notebook.threads.filter((t) => t.status === "open" && (!sandbox || notebook.happenings?.some((h) => h.status === "grown" && h.thread === t.id))).map((t) => t.title),
     playerMessage,
     latestReply
   };
@@ -3769,15 +3939,32 @@ var PEOPLE_KEEP = `- Sheets: keep each "sheet" true to how the person has actual
 - Standing patterns: when the card or lorebook gives someone a way they keep acting (keeps chasing someone through refusals, always haggles, never admits a mistake), keep it in their "hint" so it is not lost as the story moves on.
 - Drift: compare how each person in the recent chat talks and behaves with their voice, depth, sheet, and the card. Three failures to catch: sounding like everyone else (the narrator's default voice); being shrunk to one trait played louder and louder (always teasing, always shy, always angry) while the rest of them goes missing; and letting go of what they are after: someone who pursues the player character stops after one refusal, a rival suddenly concedes, a running dynamic the card says they keep up quietly dies. A no or a setback changes how someone goes after what they want, not whether: they back off when pushed away and never force anything, then come back later with a new angle. Someone who has truly given it up in the chat, for a reason that would hold for them, has changed rather than slipped: record that in "wants" instead. If someone has slipped, set their "drift" to one or two narrator-safe sentences naming what slipped and what they are really like, in how they talk and how they act ("Dina has gone warm and wordy. She is dry and clipped, teases rather than explains, and makes people earn a yes."). Keep it while it still applies; set it to "" once they sound like themselves again. Most people are fine most of the time.
 `;
-var PRESET = `This chat's preset plans the story itself. Keep a private record of the people and what actually happened. Leave the main plot, future events, twists and pacing to the preset.
-Use the card and lore as canon. A narrator or setting card is not a person. Draw the cast from its world. Use memory and storySoFar as earlier history. The chat wins over guesses and tracker predictions. An attempt is not a success. The player's unspoken thoughts and wishes are private, never actions, promises or requests for others to fulfill.
+var RECORD_RULES = `Use the card and lore as canon. A narrator or setting card is not a person. Draw the cast from its world. Use memory and storySoFar as earlier history. The chat wins over guesses and tracker predictions. An attempt is not a success. The player's unspoken thoughts and wishes are private, never actions, promises or requests for others to fulfill.
 Keep each person's own wants and voice. In "hint", keep their standing behavior and, when relevant, one specific way a choice the player made still affects how they treat them. Ground it in something that person witnessed or learned, like a favor owed or a boundary respected. Preserve it until something changes. Never script a future scene. Keep all secrets out of role, wants, doing, hint, voice, sheet and drift.
 Keep stable short ids. Record only real ongoing situations in threads, with no future steps. Keep recap, summary and taste free of plans and secrets. Respect the player's preferences, including likes.`;
-function presetShape(around, side = false) {
+var PRESET = `This chat's preset plans the story itself. Keep a private record of the people and what actually happened. Leave the main plot, future events, twists and pacing to the preset.
+${RECORD_RULES}`;
+var LIFE = ` "life": [{"id": "stable-place-id", "place": "specific local name as it appears in the tracker or chat", "aliases": ["other names the chat uses"], "people": ["relevant person ids"], "now": "one short visible local detail today", "afterHours": 24, "later": "one observable change here after that many story hours if left alone"}]`;
+var OPTIONAL = ` "threads": [{"id": "stable-id", "title": "what they chose to follow", "people": [], "status": "open|paused|closed", "closedReason": "", "steps": [{"id": "next-find", "text": "what changes", "sign": "one visible detail", "opening": "where and how the player must choose to pursue it", "with": [], "afterHours": 0, "status": "waiting"}]}]`;
+function sandboxRules(p, seed) {
+  return `Sandbox. There is no compulsory storyline. Build outward from ordinary life, the player's choices and the time that actually passed. No chapters, forced conflict, plot rescues or deadlines for the player.
+${RECORD_RULES}
+${seed ? 'Write "life" now, starting with the current place. ' : 'Update "life" by id. Keep established changes, including those the clock already applied. '}${p.size === "close" ? "Stay within this small setting." : p.size === "wide" ? "Start with up to five distinct places. Expand into new neighborhoods as the player explores." : "Start with two or three places that fit this world."}
+Give regulars occupations, other relationships and reasons to act while the player is away. Let one choice affect someone else. Update their "doing" and "hint" as circumstances change. Reuse people by id. Add distinctive new locals when a place or an encounter calls for them, even beyond the card. Preserve favors, debts, boundaries, promises and the effects of small actions with the people who know. Show changed behavior instead of recapping.
+"now" and "later" must each stand alone as something visible there, never a secret, explanation, order, player action or assumption the player helped. For a change, give a plausible delay in story hours and a lasting result. Set later to "" and afterHours to 0 if stable. When play intervenes, revise or cancel the outcome immediately. A missed opportunity can pass to someone else. Give people something pleasant or useful to do too. Never send an abandoned activity after the player. Keep quiet enjoyment intact.
+${p.goon ? "Give adult desire, explicit intimacy and changing relationships real weight. Preserve individual tastes, boundaries and outside lives, and remember how people treat each other afterward. Other opportunities stay available. No quota or forced interruption." : ""}`;
+}
+var LOCAL_PEOPLE = `Keep distinct voices and personal ties. Refresh sheets only when needed. If someone slips out of character, give a short, narrator-safe correction in "drift", then clear it when they sound like themselves. Preserve an established boundary even if their wants have not changed. Never turn private thoughts into invitations.
+`;
+var LOCAL_HAPPENINGS = `Keep optional happenings grounded in local activities. Each has a private cause and two to four visible discoveries. Vary tones and reuse established people where natural. A small one can simply be enjoyable. Use "teeth" for an opportunity with room to grow. Keep loud false. Drop any old loud entries still marked ready. No manufactured urgency, stock strangers or messages chasing the player. Drop stale ready entries. Reuse follows in people and life.
+`;
+var LOCAL_FOLLOW = `For a "following" happening with teeth, create an optional thread starting at the very next unseen find (skip "found" finds). Preserve what has happened. Link its id in the happening's "thread" and set status "grown". Each further step needs the player's continued pursuit. If they leave, let people carry on locally. No compulsory catch or cost.`;
+function presetShape(around, side = false, sandbox = false) {
   return `{
  "story": {"question": "one question about the situation the chat establishes", "stakes": "what matters now", "hiddenTruth": ["only established secrets"], "cameOut": ["facts the player has learned"]},
 ${PEOPLE},
-${side ? THREADS : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
+${sandbox ? LIFE + `,
+` : ""}${side ? sandbox ? OPTIONAL : THREADS : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
 ${RECORD}${around ? `,
  ` + ROADSIDE_SHAPE : ""}
 }`;
@@ -3787,22 +3974,23 @@ function refill(count3, path) {
 ` : "";
 }
 function presetCreation(material, preferences, ideas, keep) {
+  const sandbox = preferences.planner === "sandbox";
   const around = happeningsOn(preferences);
   return [
     { role: "system", content: `${SAFETY}
-${PRESET}
-Return {"notebook": ${presetShape(around)}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["\u2026"]' : ""}${ideas ? ', "playerPeople": []' : ""}}.
+${sandbox ? sandboxRules(preferences, true) : PRESET}
+Return {"notebook": ${presetShape(around, false, sandbox)}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["\u2026"]' : ""}${ideas ? ', "playerPeople": []' : ""}}.
 Record important events, time and who has met the player. Never write the player's character as a cast member. Use at most six sheets. Empty lists are fine for situations and secrets.
-${preferences.goon ? GOON_PEOPLE : ""}
+${preferences.goon && !sandbox ? GOON_PEOPLE : ""}
 ${ideas ? 'Use ideas as wishes, never as past events. For people the player described, add a sheet and list {"person": "their id", "from": "verbatim description from ideas"} in playerPeople.' : ""}
 ${keep ? "Keep the wishes in one to four short spoiler-free standing notes in the player\u2019s words." : ""}
-${around ? refill(happeningsNeeded(), "notebook.happenings") + ROADSIDE_WRITE : ""}
+${around ? refill(happeningsNeeded(), "notebook.happenings") + (sandbox ? LOCAL_HAPPENINGS : ROADSIDE_WRITE) : ""}
 ${CREATE_TRACKER}` },
     { role: "user", content: JSON.stringify({ task: "grimoire-create-v1", preferences, ...ideas ? { ideas } : {}, ...material, ...around ? { newHappeningsNeeded: happeningsNeeded() } : {} }) }
   ];
 }
 function creationMessages(material, preferences, ideas = "", keep = false) {
-  if (preferences.planner === "preset")
+  if (!storyMode(preferences))
     return presetCreation(material, preferences, ideas, keep);
   const shape = preferences.shape === "auto" ? "" : ` Shape: the player chose "${preferences.shape}" for this first part of the story; set arc.shape to it${preferences.lockShape ? " (every part of this story will use it)" : ""}.`;
   const twist = preferences.twist ? 'A twist is allowed. If it fits, hide one in "hiddenTruth" and "twist" (or arc.turn for kishotenketsu), and prepare it with seeds. It is optional, not the point.' : 'Do not plan a twist. Leave "twist" empty; a kishotenketsu turn should then be a gentle change of view rather than a reveal.';
@@ -3843,37 +4031,39 @@ var REVIEW = `- This update is also a full review. Besides the usual, read the w
 `;
 function presetCheckup(input) {
   const { notebook, preferences, reason, review, notes } = input;
+  const sandbox = preferences.planner === "sandbox";
   const around = happeningsOn(preferences);
   const follow = notebook.happenings?.some((h) => h.status === "following" && h.size === "teeth");
   const grown = new Set(notebook.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
-  const side = follow || notebook.threads.some((t) => grown.has(t.id) && t.status === "open");
+  const side = follow || notebook.threads.some((t) => grown.has(t.id) && t.status !== "closed");
   const record8 = {
     ...notebook,
     arc: undefined,
     beats: undefined,
     seeds: undefined,
-    threads: notebook.threads.map((t) => grown.has(t.id) ? t : { id: t.id, title: t.title, people: t.people, status: t.status, closedReason: t.closedReason })
+    ...sandbox ? { story: { cameOut: notebook.story.cameOut, hiddenTruth: notebook.story.hiddenTruth } } : {},
+    threads: notebook.threads.filter((t) => !sandbox || grown.has(t.id) || !t.steps.length).map((t) => grown.has(t.id) ? t : { id: t.id, title: t.title, people: t.people, status: t.status, closedReason: t.closedReason })
   };
   const { part, replan, held, pace, due, resync, ...context } = input;
-  const count3 = around ? happeningsNeeded(notebook.happenings) : 0;
+  const count3 = around ? happeningsNeeded(notebook.happenings, sandbox) : 0;
   return [
     { role: "system", content: `${SAFETY}
-${PRESET}
+${sandbox ? sandboxRules(preferences, !notebook.life?.length) : PRESET}
 Return {"changes": {...}, "tracker": null or {"fields": [...], "note": ""}}.
 ${around ? refill(count3, "changes.happenings") : ""}"changes" contains only new or changed entries, each complete with its id. Append only new events. Give changed story fields only, each list in full. Use this shape:
-${presetShape(around || !!follow, side)}
+${presetShape(around || !!follow, side, sandbox)}
 Keep people, met status, events, recap, taste and covers current. Mark lies strained when doubted and exposed when uncovered. Move revealed facts verbatim from hiddenTruth or twist into cameOut. A suspicion doesn't count. Preserve existing ids and history. Close a situation only when the chat settles it. Leave any old plans dormant.
 ${notes.length ? "Honor standing notes as wishes, never events." : ""}
 ${review ? "Review the whole record for missed changes in people, relationships and knowledge." : ""}
-${reason.startsWith(SLIPPING) ? SLIP(reason.slice(SLIPPING.length + 2)) : ""}${preferences.goon ? GOON_PEOPLE : ""}
-${PEOPLE_KEEP}${timeRules(input)}${trackerRules(input)}
-${around || side ? "The one exception is happenings. Only plan steps for a side storyline grown from one the player followed. Keep its title, hint, sign and cost safe for the narrator. Mark steps shown only when their sign reached the player. Keep every existing step and check quick marks against the chat." : ""}
-${around ? ROADSIDE_WRITE : ""}${follow ? ROADSIDE_GROW : ""}` },
+${reason.startsWith(SLIPPING) ? SLIP(reason.slice(SLIPPING.length + 2)) : ""}${preferences.goon && !sandbox ? GOON_PEOPLE : ""}
+${sandbox ? LOCAL_PEOPLE : PEOPLE_KEEP}${timeRules(input)}${trackerRules(input)}
+${sandbox && side ? "Only continue a thread the player actively follows. Pause it if left behind and reopen it if the player returns to it. Keep existing steps. Use a visible sign and a specific opening." : sandbox ? "" : around || side ? "The one exception is happenings. Only plan steps for a side storyline grown from one the player followed. Keep its title, hint, sign and cost safe for the narrator. Mark steps shown only when their sign reached the player. Keep every existing step and check quick marks against the chat." : ""}
+${around ? sandbox ? LOCAL_HAPPENINGS : ROADSIDE_WRITE : ""}${follow ? sandbox ? LOCAL_FOLLOW : ROADSIDE_GROW : ""}` },
     { role: "user", content: JSON.stringify({ task: "grimoire-checkup-v1", ...context, notebook: record8, ...around ? { newHappeningsNeeded: count3 } : {} }) }
   ];
 }
 function checkupMessages(input) {
-  if (input.preferences.planner === "preset")
+  if (!storyMode(input.preferences))
     return presetCheckup(input);
   const happenings = happeningsOn(input.preferences);
   const away = input.preferences.size !== "close" && input.away.length ? ' "away" lists people the player has met who have not been seen for a while: give one or two of them a reason to come back soon, through what they want.' : "";
@@ -3913,13 +4103,13 @@ ${CRAFT_CHECKUP}` },
   ];
 }
 function talkMessages(input) {
-  if (input.preferences.planner === "preset" && !input.push)
+  if (!storyMode(input.preferences) && !input.push)
     return [
       { role: "system", content: `${SAFETY}
-${PRESET}
+${input.preferences.planner === "sandbox" ? "Sandbox has no required main plot. " + RECORD_RULES : PRESET}
 The player is talking to Grimoire outside the story in "exchange". Answer in one or two short sentences. Never reveal plans, private facts or people the player has not met.
 Return {"ask": false, "reply": "...", "changes": null, "note": ""}.
-For a correction to a person, give only changed people with their complete fields in "changes": {${PEOPLE}}. For wishes about the main story, explain that the preset leads it. Never claim to have set a scene in motion. For a move right now, suggest typing $grimoire in the chat.
+For a correction to a person, give only changed people with their complete fields in "changes": {${PEOPLE}}. ${input.preferences.planner === "sandbox" ? "There is no fixed plot. They can pin a wish about the world." : "For wishes about the main story, explain that the preset leads it."} Never claim to have set a scene in motion. For a move right now, suggest typing $grimoire in the chat.
 ${input.keep ? "Put their wish into note as one short spoiler-free standing instruction in their own words." : "Leave note empty. They can pin a lasting wish by checking the box."}
 ${input.mustAct ? "Do not ask another question." : "Only if needed, ask one brief question in reply and set ask true, changes null and note empty."}` },
       { role: "user", content: JSON.stringify({ task: "grimoire-talk-v1", ...input }) }
@@ -3979,8 +4169,8 @@ function describeChanges(before, after) {
       later++;
     else if (moved < 0)
       sooner++;
-    const words4 = (steps) => steps.map((s) => [s.id, s.text, s.sign]);
-    if (!same2(words4(waiting), words4(wasWaiting)))
+    const words5 = (steps) => steps.map((s) => [s.id, s.text, s.sign]);
+    if (!same2(words5(waiting), words5(wasWaiting)))
       rewritten++;
   }
   if (added)
@@ -4054,7 +4244,7 @@ function applyChanges(base, changes) {
   const c = changes;
   const out = structuredClone(base);
   let touched = false;
-  for (const key of ["people", "threads", "beats", "seeds", "covers", "buildings", "happenings"]) {
+  for (const key of ["people", "threads", "beats", "seeds", "covers", "buildings", "happenings", "life"]) {
     const items = c[key];
     if (!Array.isArray(items) || !items.length)
       continue;
@@ -4063,7 +4253,11 @@ function applyChanges(base, changes) {
       if (!item || typeof item !== "object" || typeof item.id !== "string")
         continue;
       const at = list2.findIndex((x) => x.id === item.id);
-      if (at >= 0 && (key === "people" || key === "happenings"))
+      if (at >= 0 && key === "life") {
+        const patch = item;
+        const old = list2[at];
+        list2[at] = { ...old, ...patch.now && patch.now !== old.now ? { later: "", afterHours: 0 } : {}, ...patch };
+      } else if (at >= 0 && (key === "people" || key === "happenings"))
         list2[at] = { ...list2[at], ...item };
       else if (at >= 0)
         list2[at] = item;
@@ -4388,7 +4582,7 @@ function skipOffer(notebook, moment2, clock2, dismissedAt) {
   }
   return { options };
 }
-function glance(notebook, moment2) {
+function glance(notebook, moment2, sandbox = false) {
   const open = notebook.threads.filter((t) => t.status === "open");
   let next = null;
   if (moment2.reply !== undefined && moment2.waits)
@@ -4410,7 +4604,7 @@ function glance(notebook, moment2) {
     seeds: { waiting: notebook.seeds.filter((s) => s.status === "waiting").length, planted: notebook.seeds.filter((s) => s.status === "planted").length, paid: notebook.seeds.filter((s) => s.status === "paid").length, echo: notebook.seeds.filter((s) => s.status === "echo").length },
     moments: { possible: notebook.beats.filter((b) => b.status === "possible").length, big: notebook.beats.filter((b) => b.status === "possible" && b.intensity === "high").length, happened: notebook.beats.filter((b) => b.status === "happened").length },
     people: { total: notebook.people.filter((p) => p.status === "active").length, met: notebook.people.filter((p) => p.status === "active" && p.met).length },
-    ...notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings), grown: notebook.happenings.filter((h) => h.status === "grown").length } } : {},
+    ...notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings, sandbox), grown: notebook.happenings.filter((h) => h.status === "grown").length } } : {},
     nextInReplies: next,
     dueNow: dueThreads(notebook, moment2).length,
     part: partProgress(notebook, moment2)
@@ -4452,11 +4646,11 @@ var end4 = (text2) => {
   return `${trimmed}.`;
 };
 function sentences(prose) {
-  const clean = prose.replace(/(?:\.{3}|\u2026)+$/g, ".").replace(/\s+/g, " ").trim();
-  if (!clean)
+  const clean2 = prose.replace(/(?:\.{3}|\u2026)+$/g, ".").replace(/\s+/g, " ").trim();
+  if (!clean2)
     return [];
   const token = "\uE000";
-  const safe = clean.replace(/\.{3}|\u2026/g, token);
+  const safe = clean2.replace(/\.{3}|\u2026/g, token);
   const matches = safe.match(/[^.!?]+[.!?]+["'\u201D\u2019)]*|[^.!?]+$/g) ?? [safe];
   return matches.map((s) => s.replaceAll(token, "\u2026").trim()).filter((s) => s.length >= 4).map((s) => s.replace(/(?:\.{2,}|\u2026)+(["'\u201D\u2019)]*)$/, ".$1"));
 }
@@ -4491,8 +4685,8 @@ function describeWhereabouts(at, location) {
   return "";
 }
 function distillScene(latestReply, notebook, present, reply, location, atBuilding) {
-  const clean = readable(latestReply, 50000).replace(/\[[a-z][\w:-]*\s+[^\]]*\]/gi, " ").replace(/\s+/g, " ").trim();
-  const lines = sentences(clean);
+  const clean2 = readable(latestReply, 50000).replace(/\[[a-z][\w:-]*\s+[^\]]*\]/gi, " ").replace(/\s+/g, " ").trim();
+  const lines = sentences(clean2);
   const lastTwo = lines.slice(-2).join(" ").trim();
   const lastOne = (lines.at(-1) ?? "").trim();
   const rawGist = (lastTwo.length > 480 && lastOne.length >= 40 ? lastOne : lastTwo) || notebook.recap || "";
@@ -4500,9 +4694,9 @@ function distillScene(latestReply, notebook, present, reply, location, atBuildin
   if (!gist)
     return null;
   const footholds = [];
-  const quote = extractLastQuote(clean);
+  const quote = extractLastQuote(clean2);
   if (quote) {
-    const speaker = speakerNearQuote(clean, quote, present);
+    const speaker = speakerNearQuote(clean2, quote, present);
     const isQuestion = quote.trim().endsWith("?");
     const cleanQuote = /[.!?]$/.test(quote) ? quote : `${quote}.`;
     footholds.push({
@@ -4575,9 +4769,9 @@ function buildTome(input) {
   const present = presentPeople(notebook, input.narrated || input.recentChat, input.trackerPresent);
   const named = spokenOf(notebook, input.recentChat, present);
   const atBuilding = whereabouts(notebook.buildings ?? [], input.location, input.buildingId ?? "");
-  const isChapterStart = notebook.arc.startReply !== undefined && notebook.arc.startReply === reply && reply > 0;
+  const isChapterStart = !input.sandbox && notebook.arc.startReply !== undefined && notebook.arc.startReply === reply && reply > 0;
   const stageName = STAGE_NAMES[notebook.arc.stage] ?? notebook.arc.stage;
-  const mainThread = notebook.threads.find((t) => t.id === notebook.arc.main);
+  const mainThread = input.sandbox ? undefined : notebook.threads.find((t) => t.id === notebook.arc.main);
   const mainHasShown = !!mainThread?.steps.some((s) => s.status === "shown");
   const chapter = isChapterStart ? {
     label: notebook.arc.opening === "chapter" ? "New Chapter" : "Opening Chapter",
@@ -4804,11 +4998,28 @@ function buildTome(input) {
     footerRight: `${offscreenSteps.length} off-screen ${offscreenSteps.length === 1 ? "step" : "steps"} recorded`,
     eclipse: worldMovedNow
   };
+  if (input.sandbox) {
+    worldTab.title = rMeta.label;
+    worldTab.body = intimate ? "This moment is yours." : "You can stay here as long as you like. Life goes on elsewhere.";
+    worldTab.footerRight = "Sandbox";
+    worldTab.isNew = false;
+    worldTab.eclipse = false;
+    worldTab.kicker = "AROUND YOU";
+    worldTab.short = "World & Pulse";
+    worldTab.subLabel = PACE_NAMES[pace];
+    worldTab.items = worldItems.slice(0, 2);
+    if (!clueTab.isNew && !notebook.mystery) {
+      clueTab.title = "Your day is yours";
+      clueTab.body = notebook.recap || "Follow whatever catches your eye.";
+      clueTab.subLabel = "Where you left off";
+      clueTab.footerLeft = "Sandbox";
+    }
+  }
   const tabs = [becauseTab, clueTab, castTab, worldTab];
   const newTabs = tabs.filter((t) => t.isNew);
   const mode = intimate ? "intimate" : newTabs.length > 0 || chapter !== null ? "active" : "quiet";
   const defaultTab = newTabs[0]?.id ?? (notebook.mystery?.status === "open" && foundCluesCount > 0 ? "clue" : "cast");
-  const statusLine = mode === "intimate" ? "Grimoire has stepped back \u2014 story clocks and outside threads are paused while this scene plays out." : newTabs.length > 0 ? `${newTabs.length} new ${newTabs.length === 1 ? "mark" : "marks"} recorded on this reply` : `Quiet turn${present.length ? ` \xB7 ${present.slice(0, 2).map((p) => p.name).join(", ")} present` : ""}`;
+  const statusLine = mode === "intimate" ? input.sandbox ? "Grimoire has stepped back. This moment is yours." : "Grimoire has stepped back \u2014 story clocks and outside threads are paused while this scene plays out." : newTabs.length > 0 ? `${newTabs.length} new ${newTabs.length === 1 ? "mark" : "marks"} recorded on this reply` : `Quiet turn${present.length ? ` \xB7 ${present.slice(0, 2).map((p) => p.name).join(", ")} present` : ""}`;
   const compass = intimate ? null : distillScene(input.latestReply, notebook, present, reply, input.location, atBuilding);
   return {
     messageId: input.messageId,
@@ -4930,7 +5141,7 @@ Return {"move": "...", "cause": "...", "hands": "..."}.
 "cause": what it grows out of, in one sentence: something already in the story that the player could have seen coming.
 "hands": what it puts in front of ${you} at the end, in one sentence: a question put to them, an offer, a demand, something in their hands, someone waiting on their answer.
 How to choose:
-- Grow it from what is already there. ${input.light ? `This chat's preset keeps its own plans in the trackers and notes inside its replies ("raw"): a pressure about to boil over, a loaded detail, someone with an agenda, a branch waiting for its trigger. Prefer cashing in one of those now.` : "Prefer the next step of a storyline (the main storyline first), then someone who wants something, then a detail mentioned earlier coming back."} Nothing from nowhere: no stranger with no tie to anything, no sudden disaster, no coincidence that only exists to make something happen.
+- Grow it from what is already there. ${input.sandbox ? "Use an ordinary opportunity, a local change or a favor someone present remembers. Keep it optional. Do not revive an abandoned objective." : input.light ? `This chat's preset keeps its own plans in the trackers and notes inside its replies ("raw"): a pressure about to boil over, a loaded detail, someone with an agenda, a branch waiting for its trigger. Prefer cashing in one of those now.` : "Prefer the next step of a storyline (the main storyline first), then someone who wants something, then a detail mentioned earlier coming back."} Nothing from nowhere: no stranger with no tie to anything, no sudden disaster, no coincidence that only exists to make something happen.
 - Make it fit where the player is now and what has just happened. Nobody comes through a locked door or into a private moment by force; someone who isn't here needs a reason of their own to come, or the news reaches the player some other believable way.
 - Make it a real development: it changes something or asks something of ${you}, and is about people they know or will care about. It doesn't have to be loud; it has to matter.${input.goon ? `
 - This story is erotic first: prefer a move that builds heat or brings people together (an invitation, a dare, a charged moment, someone wanting ${you}), still earned and in character.` : ""}
@@ -4943,9 +5154,9 @@ How to choose:
     said: input.said,
     place: input.place,
     here: input.present,
-    notes: safe(input.notebook, input.light),
+    notes: { ...safe(input.notebook, input.light), ...input.sandbox ? { story: undefined, local: input.local } : {} },
     chat: input.chat,
-    ...input.light ? { raw: input.raw } : {}
+    ...input.light && !input.sandbox ? { raw: input.raw } : {}
   };
   return [{ role: "system", content: system }, { role: "user", content: JSON.stringify(material) }];
 }
@@ -5254,7 +5465,7 @@ function guessRecipe(replies) {
 }
 
 // src/types.ts
-var VERSION = "0.42.1";
+var VERSION = "0.43.0";
 var MAX_VERSIONS = 16;
 var QUICK_LOG = 40;
 var TALK_LIMITS = { message: 1000, ideas: 3000, lines: 40, notes: 8, note: 200 };
@@ -5364,8 +5575,8 @@ function validPreferences(value) {
     shape,
     lockShape: shape !== "auto" && v.lockShape === true,
     size: v.size === "close" || v.size === "wide" ? v.size : "auto",
-    ...v.mystery === true && v.planner !== "preset" ? { mystery: true } : {},
-    ...v.planner === "preset" ? { planner: "preset" } : {},
+    ...v.mystery === true && v.planner !== "preset" && v.planner !== "sandbox" ? { mystery: true } : {},
+    ...v.planner === "preset" || v.planner === "sandbox" ? { planner: v.planner } : {},
     ...v.goon === true ? { goon: true } : {},
     ...v.happenings === false ? { happenings: false } : {},
     ...typeof v.likes === "string" && v.likes.trim() ? { likes: v.likes.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, 600) } : {}
@@ -5382,8 +5593,8 @@ function withOwnWords(notebook, value, ideas) {
   return own.size ? { ...notebook, people: notebook.people.map((p) => own.has(p.id) ? { ...p, own: own.get(p.id) } : p) } : notebook;
 }
 function samePlace(a, b) {
-  const words4 = (s) => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at"].includes(w)));
-  const x = words4(a), y = words4(b);
+  const words5 = (s) => new Set(s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w && !["the", "a", "an", "of", "in", "on", "at"].includes(w)));
+  const x = words5(a), y = words5(b);
   if (!x.size || !y.size)
     return a.trim().toLowerCase() === b.trim().toLowerCase();
   const [small, big] = x.size <= y.size ? [x, y] : [y, x];
@@ -5411,7 +5622,7 @@ var FOLLOWED = "You followed something that came up";
 function storyRules(previous, revised, round, pace, prefs, checkup = false) {
   if (!previous)
     revised = firstMystery(revised, prefs, round);
-  if (prefs.planner === "preset")
+  if (!storyMode(prefs))
     return revised;
   if (round === 1) {
     const problems = [
@@ -5528,7 +5739,7 @@ class NotebookController {
         const item = record9(v);
         if (!Array.isArray(item.covered) || !item.covered.every((x) => typeof x === "string"))
           throw new Error("Bad version");
-        return { notebook: validateNotebook(item.notebook), covered: item.covered, at: Number(item.at) || 0, reason: String(item.reason ?? ""), ...typeof item.location === "string" ? { location: item.location } : {}, ...item.quick === true ? { quick: true } : {} };
+        return { ...item.visit && typeof item.visit === "object" ? { visit: item.visit } : {}, notebook: validateNotebook(item.notebook), covered: item.covered, at: Number(item.at) || 0, reason: String(item.reason ?? ""), ...typeof item.location === "string" ? { location: item.location } : {}, ...item.quick === true ? { quick: true } : {} };
       });
       const job = saved.job ? record9(saved.job) : null;
       return {
@@ -5703,9 +5914,10 @@ class NotebookController {
       const notebook = live?.version.notebook ?? null;
       const settings = await this.settings();
       const mem = state.enabled ? this.memoryView(chatId) : null;
-      const offer = live && state.preferences.planner !== "preset" && state.enabled && state.job?.status !== "running" && !state.skipHours && !state.intimateNow && !this.reworking(state, live) ? skipOffer(live.version.notebook, live.moment, live.clock, state.skipDismissedAt) : null;
+      const offer = live && storyMode(state.preferences) && state.enabled && state.job?.status !== "running" && !state.skipHours && !state.intimateNow && !this.reworking(state, live) ? skipOffer(live.version.notebook, live.moment, live.clock, state.skipDismissedAt) : null;
       const lastTurn = live ? [...live.turns].reverse().find((t) => t.role === "assistant" && !t.ooc) : undefined;
       const tome = live && notebook && state.enabled && lastTurn ? buildTome({
+        sandbox: state.preferences.planner === "sandbox",
         messageId: lastTurn.id,
         reply: live.moment.reply ?? 0,
         latestReply: lastTurn.content,
@@ -5751,7 +5963,7 @@ class NotebookController {
         earlierParts,
         quick: state.quick,
         dueIds: live ? dueThreads(live.version.notebook, live.moment).map((d) => d.thread.id) : [],
-        glance: live ? glance(live.version.notebook, live.moment) : null,
+        glance: live ? glance(live.version.notebook, live.moment, state.preferences.planner === "sandbox") : null,
         reworking: !!live && this.reworking(state, live),
         talk: state.talk,
         notes: state.notes,
@@ -5765,7 +5977,7 @@ class NotebookController {
         recap: notebook?.recap ?? "",
         mystery: mysteryView(notebook?.mystery),
         canUndo: this.undoable(state) !== null,
-        spent: state.preferences.planner !== "preset" && !!notebook && !storyLeft(notebook),
+        spent: storyMode(state.preferences) && !!notebook && !storyLeft(notebook),
         memory: mem,
         skipOffer: offer,
         tome: tome && state.pushed && live && state.pushed.player === [...live.turns].reverse().find((t) => t.role === "user")?.id ? { ...tome, push: { look: state.pushed.look, ...state.pushed.landed !== undefined ? { landed: state.pushed.landed } : {}, ...state.pushed.ready ? { ready: true } : {}, ...state.pushed.failed ? { failed: true } : {} } } : tome
@@ -6154,16 +6366,19 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           const material = await this.material(chatId, info.characterId, messages, plan.recent, storySoFar, ideas);
           let round = 0;
           const { mystery: wantsMystery, ...withoutMystery } = state.preferences;
-          const preset = state.preferences.planner === "preset";
-          const preferences = preset && !(settings.quick.enabled && this.decisionsReady()) ? { ...state.preferences, happenings: false } : state.preferences;
+          const light = !storyMode(state.preferences);
+          const preferences = light && !(settings.quick.enabled && this.decisionsReady()) ? { ...state.preferences, happenings: false } : state.preferences;
           const result = await askJson(traced, creationMessages(material, preferences, ideas, pin), (value) => {
             round++;
             const output = record9(value);
-            const first = validateNotebook(tidyNotebook(output.notebook));
-            if (preset) {
+            const initial = record9(output.notebook);
+            const first = validateNotebook(tidyNotebook(preferences.planner === "sandbox" && !String(record9(initial.story).question ?? "").trim() && Array.isArray(initial.people) ? { ...initial, story: { ...record9(initial.story), question: "Life around the player" } } : initial));
+            if (state.preferences.planner !== "sandbox")
+              delete first.life;
+            if (light) {
               if (first.happenings)
                 first.happenings = happeningsOn(preferences) ? mergeHappenings(undefined, first.happenings, first.threads) : undefined;
-              this.traces.get(job.id)?.happenings(happeningsOn(preferences) ? happeningsNeeded() : null, record9(output.notebook).happenings, readyCount(first.happenings));
+              this.traces.get(job.id)?.happenings(happeningsOn(preferences) ? happeningsNeeded() : null, record9(output.notebook).happenings, readyCount(first.happenings, preferences.planner === "sandbox"));
             }
             const ruled = withOwnWords(storyRules(null, first, round, {}, withoutMystery), output.playerPeople, ideas);
             const notes = pin ? (Array.isArray(output.notes) ? output.notes : []).map((n) => plain3(n, TALK_LIMITS.note)).filter(Boolean).slice(0, 4) : [];
@@ -6189,7 +6404,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
               mysteryMissed = true;
             }
           }
-          if (!preset)
+          if (!light)
             result.notebook = openArc(result.notebook, "story");
           await this.serial(chatId, async () => {
             const current = await this.load(chatId) ?? state;
@@ -6210,7 +6425,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
             const { clock: clock2 } = liveClock(result.notebook.clock, values, types);
             const notebook = stamp({ ...result.notebook, clock: clock2 }, { hours: absoluteHours(clock2), reply: storyReplies(this.turns(current.recipe, messages)).length });
             const covered = await fingerprints(conversation(messages));
-            current.versions = [{ notebook, covered, at: Date.now(), reason: "Notebook written", ...values.location ? { location: values.location } : {} }];
+            const visit = state.preferences.planner === "sandbox" ? visitAfter(notebook, undefined, null, values.location, absoluteHours(clock2), storyReplies(this.turns(current.recipe, messages)).length, current.pace !== "quiet") : undefined;
+            current.versions = [{ ...visit ? { visit } : {}, notebook, covered, at: Date.now(), reason: "Notebook written", ...values.location ? { location: values.location } : {} }];
             if (pin) {
               const texts = result.notes.length ? result.notes : [plain3(ideas, TALK_LIMITS.note)];
               current.notes = [...current.notes, ...texts.map((text2) => ({ id: uuid(), text: text2, at: Date.now() }))].slice(-TALK_LIMITS.notes);
@@ -6286,8 +6502,10 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     const following = (base.notebook.happenings ?? []).filter((h) => h.status === "following").map((h) => h.id);
     const chat = live.turns.slice(Math.max(0, this.fullVersion(live).covered.length - 4)).slice(-60).map((t) => ({ role: t.role, content: told(t, 8000) }));
     const learning = !state.recipe.fields.length || live.state.checks.some((c) => c.status === "unavailable");
+    const sandbox = state.preferences.planner === "sandbox";
+    const observed = sandbox ? { ...base.notebook, life: lifeAt(base.notebook.life ?? [], live.now) } : base.notebook;
     const input = {
-      notebook: { ...base.notebook, clock: live.clock },
+      notebook: { ...observed, clock: live.clock, life: sandbox ? observed.life : undefined },
       pace: state.pace,
       chat,
       trackerText: live.text,
@@ -6313,36 +6531,41 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     };
     this.track((async () => {
       try {
-        input.lore = await this.loreFor(chatId, chat, base.notebook);
-        input.memory = await this.recallFor(chatId, chat, base.notebook);
+        const context = sandbox ? sandboxContext(observed, live.values.location, base.visit) : base.notebook;
+        input.lore = await this.loreFor(chatId, chat, context);
+        input.memory = await this.recallFor(chatId, chat, context);
         let round = 0;
         const result = await askJson(traced, checkupMessages(input), (value) => {
           round++;
           const output = record9(value);
-          const proposed = output.notebook && typeof output.notebook === "object" ? output.notebook : applyChanges(base.notebook, output.changes) ?? structuredClone(base.notebook);
+          const proposed = output.notebook && typeof output.notebook === "object" ? output.notebook : applyChanges(observed, output.changes) ?? structuredClone(observed);
           let revised = validateNotebook(tidyNotebook(proposed, base.notebook));
           const rules = { speedUps: Object.fromEntries(Object.entries(record9(output.speedUps)).map(([k, v]) => [k, typeof v === "string" ? v : ""])) };
           revised = storyRules(base.notebook, revised, round, rules, state.preferences, true);
-          if (state.preferences.planner === "preset") {
+          if (!storyMode(state.preferences)) {
             const before = base.notebook;
             const grown = new Set(before.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
-            revised = { ...revised, arc: before.arc, beats: before.beats, seeds: before.seeds, threads: revised.threads.map((t) => {
+            const story = sandbox && before.arc.main ? { ...before.story, cameOut: revised.story.cameOut, hiddenTruth: revised.story.hiddenTruth } : revised.story;
+            revised = { ...revised, story, arc: before.arc, beats: before.beats, seeds: before.seeds, threads: revised.threads.map((t) => {
               const old = before.threads.find((o) => o.id === t.id);
               if (!old || grown.has(t.id))
                 return t;
+              if (sandbox && old.steps.length)
+                return old;
               return { ...old, status: t.status, closedReason: t.closedReason, people: t.people };
             }) };
           }
-          let merged = mergeRevision(base.notebook, revised, live.moment);
-          if (state.preferences.planner !== "preset" && isNewArc(base.notebook, merged))
+          const worldAt = Math.max(live.now, absoluteHours(liveClock(revised.clock, live.values, live.types).clock));
+          let merged = mergeRevision(base.notebook, revised, live.moment, sandbox ? { worldAt } : {});
+          if (storyMode(state.preferences) && isNewArc(base.notebook, merged))
             merged = openArc(merged, "chapter");
-          const asked2 = happeningsOn(input.preferences) ? happeningsNeeded(base.notebook.happenings) : null;
-          this.traces.get(job.id)?.happenings(asked2, record9(output.notebook ?? output.changes).happenings, readyCount(merged.happenings));
-          if (state.preferences.planner !== "preset")
+          const asked2 = happeningsOn(input.preferences) ? happeningsNeeded(base.notebook.happenings, sandbox) : null;
+          this.traces.get(job.id)?.happenings(asked2, record9(output.notebook ?? output.changes).happenings, readyCount(merged.happenings, sandbox));
+          if (storyMode(state.preferences))
             merged = settleAlone(merged, live.moment, this.random);
           if (absoluteHours(liveClock(merged.clock, live.values, live.types).clock) < absoluteHours(live.clock))
             merged = { ...merged, clock: live.clock };
-          return { notebook: merged, recipe: output.tracker ? validateRecipe(output.tracker).recipe : null, early: state.preferences.planner === "preset" ? 0 : earlySteps(base.notebook, merged, live.moment) };
+          return { notebook: merged, recipe: output.tracker ? validateRecipe(output.tracker).recipe : null, early: !storyMode(state.preferences) ? 0 : earlySteps(base.notebook, merged, live.moment) };
         }, signal, this.traces.get(job.id)?.sentBack);
         await this.serial(chatId, async () => {
           const current = await this.load(chatId);
@@ -6365,7 +6588,13 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
           const written = newest && newest.covered.length > read.length && covers(read, newest.covered) ? carryProgress(result.notebook, newest.notebook) : result.notebook;
           if (current.growing && following.includes(current.growing))
             current.growing = undefined;
-          const version = { notebook: { ...written, clock: clock2 }, covered: read, at: Date.now(), reason, ...live.values.location ? { location: live.values.location } : {} };
+          let visit = newest && covers(read, newest.covered) && covers(newest.covered, prints) ? newest.visit : base.visit;
+          if (sandbox && live.values.location && (!visit || visit.focus === "free") && current.pace !== "quiet" && !current.intimateNow && written.rhythm === "calm" && !written.happenings?.some((h) => h.status === "out" || h.status === "following")) {
+            const here = localNow(written, absoluteHours(clock2), live.values.location);
+            if (here && here.now !== visit?.noticed)
+              visit = visitAfter(written, visit, null, live.values.location, absoluteHours(clock2), live.moment.reply ?? 0, true);
+          }
+          const version = { ...sandbox && visit ? { visit } : {}, notebook: { ...written, clock: clock2 }, covered: read, at: Date.now(), reason, ...live.values.location ? { location: live.values.location } : {} };
           const kept = current.versions.filter((v, i) => i === 0 || covers(v.covered, read));
           current.versions = prune([...kept, version].filter((v, i, all) => all.indexOf(v) === i));
           current.needsCheck = "";
@@ -6418,8 +6647,10 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       throw new Error("Write a notebook for this chat first.");
     if (notebook.mystery?.status === "open")
       throw new Error("This story already has a mystery. It stays until it is solved.");
+    if (state.preferences.planner === "sandbox")
+      throw new Error("Choose Story to start a mystery.");
     if (state.preferences.planner === "preset")
-      throw new Error("In this chat your preset plans the story, so Grimoire can\u2019t run a mystery here. Switch \u201CWho plans the story\u201D back to Grimoire to add one.");
+      throw new Error("In this chat your preset plans the story, so Grimoire can\u2019t run a mystery here. Switch \u201CWho plans the story\u201D back to Story to add one.");
     return this.startTalk(chatId, about2 ? `${PUSH_LABELS.mystery}: ${about2}` : PUSH_LABELS.mystery, false, "mystery");
   }
   startTalk(chatId, message, keep, push) {
@@ -6433,6 +6664,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const live = await this.live(state, await this.api.chat.getMessages(chatId));
       if (!live)
         throw new Error("Write a notebook for this chat first.");
+      if (push && state.preferences.planner === "sandbox")
+        throw new Error("In Sandbox, type $grimoire for a local opportunity.");
       state.talk = [...state.talk, { from: "you", text: message, at: Date.now(), ...keep ? { keep: true } : {} }].slice(-TALK_LIMITS.lines);
       const { job, signal } = this.startJob(state, "talk", push === "chapter" ? CHAPTER_WORKING : push === "mystery" ? "Grimoire is writing a mystery" : push ? "Grimoire is setting something in motion" : "Grimoire is thinking");
       const traced = this.asker(settings, this.traces.get(job.id));
@@ -6442,7 +6675,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const open = push ? state.talk.slice(-1) : openExchange(state.talk), earlier = state.talk.slice(0, state.talk.length - open.length).slice(-6);
       const pinning = open.some((line3) => line3.from === "you" && line3.keep);
       const input = {
-        notebook: base.notebook,
+        notebook: state.preferences.planner === "sandbox" ? sandboxContext({ ...base.notebook, life: lifeAt(base.notebook.life ?? [], live.now) }, live.values.location, base.visit) : base.notebook,
         preferences: state.preferences,
         storyTime: describeClock(live.clock),
         chat: live.turns.slice(-12).map((t) => ({ role: t.role, content: told(t, 4000) })),
@@ -6455,7 +6688,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
         lore: NO_LORE,
         memory: NO_RECALL
       };
-      [input.lore, input.memory] = await Promise.all([this.loreFor(chatId, input.chat, base.notebook), this.recallFor(chatId, input.chat, base.notebook)]);
+      [input.lore, input.memory] = await Promise.all([this.loreFor(chatId, input.chat, input.notebook), this.recallFor(chatId, input.chat, input.notebook)]);
       this.track((async () => {
         try {
           let round = 0;
@@ -6463,7 +6696,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
             round++;
             const output = record9(value);
             const asked2 = !push && output.ask === true && !input.mustAct;
-            const kind = push ?? (state.preferences.planner !== "preset" && !asked2 && output.push && PUSH_KINDS.includes(output.pushKind) ? output.pushKind : null);
+            const kind = push ?? (storyMode(state.preferences) && !asked2 && output.push && PUSH_KINDS.includes(output.pushKind) ? output.pushKind : null);
             const reply = kind ? pushReply(kind, 0) : plainBlock(output.reply, 600);
             if (!reply)
               throw new NotebookError('"reply" is empty. Answer the player in one or two short sentences.');
@@ -6497,7 +6730,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
                 moment2 = { ...live.moment, hours: absoluteHours(clock2) };
               }
               notebook = { ...mergeRevision(base.notebook, revised, moment2, { newMystery: kind === "mystery" }), ...skip ? { clock: clock2 } : {} };
-              if (isNewArc(base.notebook, notebook))
+              if (storyMode(state.preferences) && isNewArc(base.notebook, notebook))
                 notebook = openArc(notebook, "chapter");
             }
             return { reply: kind ? pushReply(kind, skip) : reply, asked: asked2, notebook, kind, skip, note: !asked2 && pinning ? plain3(output.note, TALK_LIMITS.note) : "" };
@@ -6515,7 +6748,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
               if (changes.length || result.kind) {
                 const at = Date.now();
                 const kept = current.versions.filter((v, i) => i === 0 || covers(v.covered, read));
-                current.versions = prune([...kept, { notebook: result.notebook, covered: read, at, reason: result.kind === "chapter" ? CHAPTER_REASON : result.kind === "mystery" ? MYSTERY_REASON : result.kind ? PUSH_REASON : TALK_REASON, ...live.values.location ? { location: live.values.location } : {} }]);
+                current.versions = prune([...kept, { visit: base.visit, notebook: result.notebook, covered: read, at, reason: result.kind === "chapter" ? CHAPTER_REASON : result.kind === "mystery" ? MYSTERY_REASON : result.kind ? PUSH_REASON : TALK_REASON, ...live.values.location ? { location: live.values.location } : {} }]);
                 line3.versionAt = at;
                 if (result.skip) {
                   current.skipHours = (current.skipHours || 0) + result.skip;
@@ -6628,10 +6861,14 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const state = await this.load(chatId);
       if (!state)
         throw new Error("Write a notebook for this chat first.");
-      if (planner === "preset" && state.versions.at(-1)?.notebook.mystery?.status === "open")
+      if (this.running.has(chatId))
+        throw new Error("Wait for this update to finish before switching.");
+      const next = validPreferences({ ...state.preferences, planner });
+      if (!storyMode(next) && state.versions.at(-1)?.notebook.mystery?.status === "open")
         throw new Error("This story has a mystery under way, which needs Grimoire planning. It can switch once the mystery ends.");
-      state.preferences = validPreferences({ ...state.preferences, planner: planner === "preset" ? "preset" : "grimoire" });
-      if (planner === "preset") {
+      state.preferences = next;
+      state.look = undefined;
+      if (!storyMode(next)) {
         state.replan = false;
         state.paceSignals = [];
         state.staged = undefined;
@@ -6783,7 +7020,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       const away = awayPeople(live.version.notebook, state.seen, this.presentNow(live), live.moment).map((a) => a.person);
       const at = whereabouts(live.version.notebook.buildings ?? [], live.values.location, state.building);
       const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
-      return buildNote({ ...push ? { push } : {}, light: state.preferences.planner === "preset", intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: live.version.notebook, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: live.values.location, narrated: this.narrated(live), trackerPresent: this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
+      return buildNote({ ...push ? { push } : {}, light: !storyMode(state.preferences), sandbox: state.preferences.planner === "sandbox", visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: live.version.notebook, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: live.values.location, narrated: this.narrated(live), trackerPresent: this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
     });
   }
   async macro(name, chatId) {
@@ -6798,7 +7035,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
         return "";
       if (name === "clock")
         return describeClock(live.clock);
-      return state.preferences.planner === "preset" ? "" : paceLine(state.pace, live.version.notebook);
+      return !storyMode(state.preferences) ? "" : paceLine(state.pace, live.version.notebook);
     });
   }
   async intercept(messages, context) {
@@ -6810,11 +7047,11 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       messages = messages.map((m) => {
         if (m.role !== "user" || !hasCodeword(text2(m)))
           return m;
-        const clean = (t) => {
+        const clean2 = (t) => {
           const out = stripCodeword(t);
           return !out.trim() ? CARRY_ON : out;
         };
-        return typeof m.content === "string" ? { ...m, content: clean(m.content) } : { ...m, content: m.content.map((p) => typeof p.text === "string" ? { ...p, text: clean(p.text) } : p) };
+        return typeof m.content === "string" ? { ...m, content: clean2(m.content) } : { ...m, content: m.content.map((p) => typeof p.text === "string" ? { ...p, text: clean2(p.text) } : p) };
       });
     let note = "", exclude = context.excludeMessageId;
     if (!exclude) {
@@ -6910,13 +7147,17 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     let look = null;
     try {
       const ask = this.asker({ ...settings, maxOutputTokens: LOOK_TOKENS, reasoningMode: settings.checkupReasoning ?? settings.reasoningMode }, trace);
-      const light = state.preferences.planner === "preset", story = live.turns.filter((t) => !t.ooc && t !== player);
+      const light = !storyMode(state.preferences), story = live.turns.filter((t) => !t.ooc && t !== player);
+      const sandbox = state.preferences.planner === "sandbox";
+      const here = sandbox && localNow(live.version.notebook, live.now, live.values.location, live.version.visit);
       look = await askJson(ask, lookMessages({
+        sandbox,
+        local: here ? localDetail(live.version.notebook, here) : undefined,
         said: only ? "" : readable(splitOoc(player.content).story, 2000),
         light,
         notebook: live.version.notebook,
         chat: story.slice(-10).map((t) => ({ role: t.role, content: told(t, 2500) })),
-        raw: light ? storyReplies(story).slice(-3).map((t) => t.content.slice(0, 6000)) : [],
+        raw: light && !sandbox ? storyReplies(story).slice(-3).map((t) => t.content.slice(0, 6000)) : [],
         place: live.values.location ?? "",
         present: presentPeople(live.version.notebook, this.narrated(live), this.listed(live)).map((p) => p.name),
         persona: await this.persona(),
@@ -7050,13 +7291,30 @@ ${recallNote(recall)}`;
       const settings = await this.settings();
       if (settings.quick.enabled && this.decisionsReady() && !this.quickRunning.has(chatId) && live.turns.at(-1)?.role === "assistant") {
         await this.save(state);
-        return { live, settings, light: state.preferences.planner === "preset" };
+        return { live, settings, light: !storyMode(state.preferences) };
+      }
+      if (state.preferences.planner === "sandbox" && (!settings.quick.enabled || !this.decisionsReady())) {
+        this.rememberVisit(state, live);
       }
       await this.decide(state, live, settings, "");
       return null;
     });
     if (quick)
       this.runQuick(chatId, quick.live, quick.settings, quick.light);
+  }
+  rememberVisit(state, live) {
+    const visit = visitAfter(live.version.notebook, live.version.visit, null, live.values.location, live.now, live.moment.reply ?? 0, !state.intimateNow && state.pace !== "quiet" && live.version.notebook.rhythm === "calm");
+    if (JSON.stringify(visit) === JSON.stringify(live.version.visit))
+      return;
+    state.versions = prune([...state.versions, {
+      notebook: live.version.notebook,
+      visit,
+      quick: true,
+      covered: live.prints,
+      reason: "Local visit",
+      at: Date.now(),
+      location: live.values.location
+    }]);
   }
   async decide(state, live, settings, extra, soft = "") {
     const chatId = state.chatId;
@@ -7080,7 +7338,7 @@ ${recallNote(recall)}`;
       return;
     }
     const findTracker = !state.recipe.fields.length && !state.trackerTried && since >= 1 && this.trackerSamples(live.turns, chatId).length > 0;
-    const urgent = state.preferences.planner !== "preset" && !(settings.quick.enabled && this.decisionsReady()) && since >= 2 && full.reason !== "Checking on an urgent development" && dueThreads(live.version.notebook, live.moment).some((d) => d.thread.speed === "urgent");
+    const urgent = storyMode(state.preferences) && !(settings.quick.enabled && this.decisionsReady()) && since >= 2 && full.reason !== "Checking on an urgent development" && dueThreads(live.version.notebook, live.moment).some((d) => d.thread.speed === "urgent");
     const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
     const after = reply - since;
     const stirred = moved || jumped || !!state.queued || state.newFaceAt > after || state.quickLog.some((q) => q.reply > after && q.marked > 0);
@@ -7125,11 +7383,12 @@ ${recallNote(recall)}`;
     const task = (async () => {
       const reply = live.turns.at(-1), player = [...live.turns].reverse().find((t) => t.role === "user");
       const said = readable(splitOoc(player?.content ?? "").story, 2000);
+      const sandbox = live.state.preferences.planner === "sandbox";
       const around = happeningsOn(live.state.preferences);
-      const pick2 = around && live.state.pace !== "quiet" && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random) : null;
+      const pick2 = around && live.state.pace !== "quiet" && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox) : null;
       const plan = quickQuestions(live.version.notebook, live.moment, `${said}
 ${readable(reply.content, 8000)}
-${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
+${live.values.location ?? ""}`, light, { on: around, pick: pick2, sandbox, location: live.values.location });
       const playerTurn = [...live.turns].reverse().find((t) => t.role === "user");
       const pushed = live.state.pushed?.player === playerTurn?.id ? live.state.pushed : undefined;
       if (pushed?.move)
@@ -7148,7 +7407,7 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
         result = await this.api.decisions.evaluate({
           ...settings.quick.connectionId ? { connection_id: settings.quick.connectionId } : {},
           ...settings.quick.model ? { model: settings.quick.model } : {},
-          state: quickState(live.version.notebook, live.clock, said, readable(reply.content, 8000), pick2 || light ? live.values.location : undefined),
+          state: quickState(live.version.notebook, live.clock, said, readable(reply.content, 8000), pick2 || light ? live.values.location : undefined, sandbox),
           questions: plan.questions,
           ...this.userId ? { userId: this.userId } : {}
         }, { signal: AbortSignal.timeout(35000) });
@@ -7165,6 +7424,8 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
         if (!now)
           return;
         state.quick = { at: Date.now(), ok: !!result, error };
+        if (!result && state.preferences.planner === "sandbox" && covers(live.prints, now.prints))
+          this.rememberVisit(state, now);
         const quiet = state.intimateNow && settings.intimate === "protect";
         let extra = "", soft = "", outcome = null;
         if (!result && state.intimateNow && settings.intimate === "protect" && !state.preferences.goon) {
@@ -7177,8 +7438,12 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
         const pushAnswer = result?.answers.push_1;
         if (state.pushed && pushAnswer?.type === "noul")
           state.pushed = { ...state.pushed, landed: pushAnswer.noul >= 0.7 };
-        if (result && covers(live.prints, now.prints)) {
+        if (result && covers(live.prints, now.prints) && live.state.preferences.planner === state.preferences.planner) {
           outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random);
+          const nbNow = outcome.notebook;
+          const visit = sandbox ? visitAfter(nbNow, now.version.visit, result, now.values.location, now.now, now.moment.reply ?? 0, !outcome.intimate && state.pace !== "quiet" && ["stalled", "calm"].includes(nbNow.rhythm) && !nbNow.happenings?.some((h) => h.status === "out" || h.status === "following")) : undefined;
+          if (visit && JSON.stringify(visit) !== JSON.stringify(now.version.visit))
+            outcome.changed = true;
           if (pick2 && outcome.fits === pick2.id && happeningsOn(state.preferences) && !outcome.intimate && !outcome.mysteryEnded && !outcome.revealed && !outcome.shifted && !outcome.followed && !this.reworking(state, now)) {
             const nb = outcome.notebook, still = nb.happenings?.find((h) => h.id === pick2.id)?.status === "ready";
             const quiet2 = nb.rhythm === "calm" || nb.rhythm === "stalled", loudOk = !pick2.loud || nb.rhythm === "stalled";
@@ -7189,14 +7454,14 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
               open: outcome.open,
               present: presentPeople(nb, this.narrated(now), this.listed(now)).map((p) => p.id)
             };
-            const busy = light ? !!presetSide(nb, now.moment, scene) : outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, scene));
+            const busy = sandbox ? visit?.focus !== "free" || visit.cue !== undefined : light ? !!presetSide(nb, now.moment, scene) : outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, scene));
             if (still && quiet2 && loudOk && !busy && state.pace !== "quiet") {
               outcome.notebook = offerHappening(nb, pick2.id, now.moment.reply ?? 0);
               outcome.changed = true;
             }
           }
           if (outcome.changed) {
-            state.versions.push({ notebook: outcome.notebook, covered: live.prints, at: Date.now(), reason: "Quick check", quick: true, ...now.values.location ? { location: now.values.location } : {} });
+            state.versions.push({ ...visit ? { visit } : {}, notebook: outcome.notebook, covered: live.prints, at: Date.now(), reason: "Quick check", quick: true, ...now.values.location ? { location: now.values.location } : {} });
             state.versions = prune(state.versions);
             now = await this.live(state, messages);
           }
@@ -7243,7 +7508,7 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2 });
           }
         }
         state.quickLog = [...state.quickLog, { ...quickRecord(live.moment.reply ?? 0, result, outcome, plan), ...error ? { error } : {}, ...quiet ? { quiet: true } : {}, ...stagedKey ? { staged: stagedNow.step } : {} }].slice(-QUICK_LOG);
-        if (outcome && !extra && state.preferences.planner !== "preset" && !this.reworking(state, now)) {
+        if (outcome && !extra && storyMode(state.preferences) && !this.reworking(state, now)) {
           const shut = state.intimateNow && settings.intimate === "protect", scene = !!state.preferences.goon && state.intimateNow && settings.intimate === "allow";
           const lead = leadOf(now.version.notebook, now.moment, { pace: state.pace, held: state.held, blocked: state.blocked, open: state.open ?? [], present: presentPeople(now.version.notebook, this.narrated(now), this.listed(now)).map((p) => p.id), quiet: shut, scene });
           const at = now.moment.reply ?? 0, done = state.staged;

@@ -85,7 +85,7 @@ export function applyChanges(base: Notebook, changes: unknown): Record<string, u
   const c = changes as Record<string, unknown>;
   const out: Record<string, unknown> = structuredClone(base) as unknown as Record<string, unknown>;
   let touched = false;
-  for (const key of ['people', 'threads', 'beats', 'seeds', 'covers', 'buildings', 'happenings'] as const) {
+  for (const key of ['people', 'threads', 'beats', 'seeds', 'covers', 'buildings', 'happenings', 'life'] as const) {
     const items = c[key];
     if (!Array.isArray(items) || !items.length) continue;
     const list = [...((out[key] ?? []) as Array<{ id: string }>)];
@@ -94,7 +94,13 @@ export function applyChanges(base: Notebook, changes: unknown): Record<string, u
       const at = list.findIndex(x => x.id === (item as { id: string }).id);
       // A record keeper may return just a changed hint or a link to a new thread.
       // Don't erase the voice or the trail when it does. Explicit empty fields still win.
-      if (at >= 0 && (key === 'people' || key === 'happenings')) list[at] = { ...list[at], ...item };
+      if (at >= 0 && key === 'life') {
+        // An explicit new situation cancels the old outcome unless the writer renews it.
+        const patch = item as Record<string, unknown>;
+        const old = list[at] as { id: string; now?: string };
+        list[at] = { ...old, ...(patch.now && patch.now !== old.now ? { later: '', afterHours: 0 } : {}), ...patch };
+      }
+      else if (at >= 0 && (key === 'people' || key === 'happenings')) list[at] = { ...list[at], ...item };
       else if (at >= 0) list[at] = item as { id: string };
       else list.push(item as { id: string });
       touched = true;

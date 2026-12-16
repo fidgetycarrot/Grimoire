@@ -223,11 +223,11 @@ export function carryProgress(result: Notebook, newer: Notebook | undefined): No
 
 /** An empty trail can never be offered. Don't let a partial answer fill the set forever. */
 function usable(h: Happening) { return h.status === 'ready' && (h.trail.length > 0 || !!h.returning); }
-export function readyCount(list?: Happening[]): number {
-  return (list ?? []).filter(usable).length;
+export function readyCount(list?: Happening[], sandbox = false): number {
+  return (list ?? []).filter(h => usable(h) && (!sandbox || !h.loud)).length;
 }
-export function happeningsNeeded(list?: Happening[]): number {
-  return Math.max(0, ROADSIDE.minimum - readyCount(list));
+export function happeningsNeeded(list?: Happening[], sandbox = false): number {
+  return Math.max(0, ROADSIDE.minimum - readyCount(list, sandbox));
 }
 
 /** The one in play, if any: brought in, or being followed and not yet a storyline. */
@@ -239,13 +239,13 @@ export function activeHappening(notebook: Notebook): Happening | undefined {
  * play, a while since the last, not in the opening stretch, and a roll. A loud one only when the story has stalled.
  * Tones rotate, and something coming back goes first.
  */
-export function chooseHappening(notebook: Notebook, reply: number, random: () => number): Happening | null {
+export function chooseHappening(notebook: Notebook, reply: number, random: () => number, sandbox = false): Happening | null {
   const list = notebook.happenings ?? [];
   if (!list.length || activeHappening(notebook) || reply < ROADSIDE.gap) return null;
   const last = Math.max(-Infinity, ...list.map(h => h.at ?? -Infinity));
   if (reply - last < ROADSIDE.gap) return null;
   const stalled = notebook.rhythm === 'stalled';
-  const ready = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || stalled));
+  const ready = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || (!sandbox && stalled)));
   if (!ready.length || random() >= ROADSIDE.chance) return null;
   const lastTone = [...list].filter(h => h.at !== undefined).sort((a, b) => b.at! - a.at!)[0]?.tone;
   const returning = ready.filter(h => h.returning), fresh = ready.filter(h => h.tone !== lastTone);
@@ -351,13 +351,13 @@ export function applyHappenings(notebook: Notebook, marks: Record<string, { kind
  * time. Never what is behind it. `offer` is false when this reply has other business (a guided swipe, a codeword):
  * then nothing new comes in, but a trail the player is on still gets its next find.
  */
-export function happeningLines(notebook: Notebook, reply: number, options: { offer: boolean; mystery: boolean }): string[] {
+export function happeningLines(notebook: Notebook, reply: number, options: { offer: boolean; mystery: boolean; sandbox?: boolean }): string[] {
   const h = activeHappening(notebook);
   if (!h) return [];
   const short = clip(h.returning && h.again ? h.again : h.notice, 120), notMystery = options.mystery ? ' It has nothing to do with the mystery.' : '';
   if (h.status === 'out' && h.shownAt === undefined) {
     if (!options.offer || (notebook.rhythm !== 'calm' && notebook.rhythm !== 'stalled') || reply - (h.at ?? reply) >= ROADSIDE.wait) return [];
-    const loud = (h.loud || h.returning) && notebook.rhythm === 'stalled';
+    const loud = !options.sandbox && (h.loud || h.returning) && notebook.rhythm === 'stalled';
     if (loud) return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
     if (h.returning && h.again) return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much; what the player does about it is theirs.${notMystery}`];
     return [`Something at the edge of the scene: ${end(h.notice)} Unless the player has moved on or the moment has changed, I show just that in passing: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];

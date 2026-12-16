@@ -1,3 +1,4 @@
+import { storyMode } from './sandbox';
 import type { Message } from './model';
 import type { Notebook, Pace, Preferences } from './notebook';
 import type { FieldCheck, Recipe } from './tracker';
@@ -126,16 +127,34 @@ const PEOPLE_KEEP = `- Sheets: keep each "sheet" true to how the person has actu
 
 // A preset needs a record even when there is no main thread. Keep the full planner's
 // examples, pacing rules and requests for future plot out of both record-keeping jobs.
-const PRESET = `This chat's preset plans the story itself. Keep a private record of the people and what actually happened. Leave the main plot, future events, twists and pacing to the preset.
-Use the card and lore as canon. A narrator or setting card is not a person. Draw the cast from its world. Use memory and storySoFar as earlier history. The chat wins over guesses and tracker predictions. An attempt is not a success. The player's unspoken thoughts and wishes are private, never actions, promises or requests for others to fulfill.
+const RECORD_RULES = `Use the card and lore as canon. A narrator or setting card is not a person. Draw the cast from its world. Use memory and storySoFar as earlier history. The chat wins over guesses and tracker predictions. An attempt is not a success. The player's unspoken thoughts and wishes are private, never actions, promises or requests for others to fulfill.
 Keep each person's own wants and voice. In "hint", keep their standing behavior and, when relevant, one specific way a choice the player made still affects how they treat them. Ground it in something that person witnessed or learned, like a favor owed or a boundary respected. Preserve it until something changes. Never script a future scene. Keep all secrets out of role, wants, doing, hint, voice, sheet and drift.
 Keep stable short ids. Record only real ongoing situations in threads, with no future steps. Keep recap, summary and taste free of plans and secrets. Respect the player's preferences, including likes.`;
 
-function presetShape(around: boolean, side = false): string {
+const PRESET = `This chat's preset plans the story itself. Keep a private record of the people and what actually happened. Leave the main plot, future events, twists and pacing to the preset.
+${RECORD_RULES}`;
+
+const LIFE = ` "life": [{"id": "stable-place-id", "place": "specific local name as it appears in the tracker or chat", "aliases": ["other names the chat uses"], "people": ["relevant person ids"], "now": "one short visible local detail today", "afterHours": 24, "later": "one observable change here after that many story hours if left alone"}]`;
+const OPTIONAL = ` "threads": [{"id": "stable-id", "title": "what they chose to follow", "people": [], "status": "open|paused|closed", "closedReason": "", "steps": [{"id": "next-find", "text": "what changes", "sign": "one visible detail", "opening": "where and how the player must choose to pursue it", "with": [], "afterHours": 0, "status": "waiting"}]}]`;
+function sandboxRules(p: Preferences, seed: boolean) {
+  return `Sandbox. There is no compulsory storyline. Build outward from ordinary life, the player's choices and the time that actually passed. No chapters, forced conflict, plot rescues or deadlines for the player.
+${RECORD_RULES}
+${seed ? 'Write "life" now, starting with the current place. ' : 'Update "life" by id. Keep established changes, including those the clock already applied. '}${p.size === 'close' ? 'Stay within this small setting.' : p.size === 'wide' ? 'Start with up to five distinct places. Expand into new neighborhoods as the player explores.' : 'Start with two or three places that fit this world.'}
+Give regulars occupations, other relationships and reasons to act while the player is away. Let one choice affect someone else. Update their "doing" and "hint" as circumstances change. Reuse people by id. Add distinctive new locals when a place or an encounter calls for them, even beyond the card. Preserve favors, debts, boundaries, promises and the effects of small actions with the people who know. Show changed behavior instead of recapping.
+"now" and "later" must each stand alone as something visible there, never a secret, explanation, order, player action or assumption the player helped. For a change, give a plausible delay in story hours and a lasting result. Set later to "" and afterHours to 0 if stable. When play intervenes, revise or cancel the outcome immediately. A missed opportunity can pass to someone else. Give people something pleasant or useful to do too. Never send an abandoned activity after the player. Keep quiet enjoyment intact.
+${p.goon ? 'Give adult desire, explicit intimacy and changing relationships real weight. Preserve individual tastes, boundaries and outside lives, and remember how people treat each other afterward. Other opportunities stay available. No quota or forced interruption.' : ''}`;
+}
+const LOCAL_PEOPLE = `Keep distinct voices and personal ties. Refresh sheets only when needed. If someone slips out of character, give a short, narrator-safe correction in "drift", then clear it when they sound like themselves. Preserve an established boundary even if their wants have not changed. Never turn private thoughts into invitations.
+`;
+const LOCAL_HAPPENINGS = `Keep optional happenings grounded in local activities. Each has a private cause and two to four visible discoveries. Vary tones and reuse established people where natural. A small one can simply be enjoyable. Use "teeth" for an opportunity with room to grow. Keep loud false. Drop any old loud entries still marked ready. No manufactured urgency, stock strangers or messages chasing the player. Drop stale ready entries. Reuse follows in people and life.
+`;
+const LOCAL_FOLLOW = `For a "following" happening with teeth, create an optional thread starting at the very next unseen find (skip "found" finds). Preserve what has happened. Link its id in the happening's "thread" and set status "grown". Each further step needs the player's continued pursuit. If they leave, let people carry on locally. No compulsory catch or cost.`;
+
+function presetShape(around: boolean, side = false, sandbox = false): string {
   return `{
  "story": {"question": "one question about the situation the chat establishes", "stakes": "what matters now", "hiddenTruth": ["only established secrets"], "cameOut": ["facts the player has learned"]},
 ${PEOPLE},
-${side ? THREADS : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
+${sandbox ? LIFE + ',\n' : ''}${side ? (sandbox ? OPTIONAL : THREADS) : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
 ${RECORD}${around ? ',\n ' + ROADSIDE_SHAPE : ''}
 }`;
 }
@@ -146,23 +165,24 @@ function refill(count: number, path: string): string {
 }
 
 function presetCreation(material: Material, preferences: Preferences, ideas: string, keep: boolean): Message[] {
+  const sandbox = preferences.planner === 'sandbox';
   const around = happeningsOn(preferences);
   return [
     { role: 'system', content: `${SAFETY}
-${PRESET}
-Return {"notebook": ${presetShape(around)}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["…"]' : ''}${ideas ? ', "playerPeople": []' : ''}}.
+${sandbox ? sandboxRules(preferences, true) : PRESET}
+Return {"notebook": ${presetShape(around, false, sandbox)}, "tracker": {"fields": [], "note": ""}${keep ? ', "notes": ["…"]' : ''}${ideas ? ', "playerPeople": []' : ''}}.
 Record important events, time and who has met the player. Never write the player's character as a cast member. Use at most six sheets. Empty lists are fine for situations and secrets.
-${preferences.goon ? GOON_PEOPLE : ''}
+${preferences.goon && !sandbox ? GOON_PEOPLE : ''}
 ${ideas ? 'Use ideas as wishes, never as past events. For people the player described, add a sheet and list {"person": "their id", "from": "verbatim description from ideas"} in playerPeople.' : ''}
 ${keep ? 'Keep the wishes in one to four short spoiler-free standing notes in the player’s words.' : ''}
-${around ? refill(happeningsNeeded(), 'notebook.happenings') + ROADSIDE_WRITE : ''}
+${around ? refill(happeningsNeeded(), 'notebook.happenings') + (sandbox ? LOCAL_HAPPENINGS : ROADSIDE_WRITE) : ''}
 ${CREATE_TRACKER}` },
     { role: 'user', content: JSON.stringify({ task: 'grimoire-create-v1', preferences, ...(ideas ? { ideas } : {}), ...material, ...(around ? { newHappeningsNeeded: happeningsNeeded() } : {}) }) },
   ];
 }
 
 export function creationMessages(material: Material, preferences: Preferences, ideas = '', keep = false): Message[] {
-  if (preferences.planner === 'preset') return presetCreation(material, preferences, ideas, keep);
+  if (!storyMode(preferences)) return presetCreation(material, preferences, ideas, keep);
   const shape = preferences.shape === 'auto' ? '' : ` Shape: the player chose "${preferences.shape}" for this first part of the story; set arc.shape to it${preferences.lockShape ? ' (every part of this story will use it)' : ''}.`;
   const twist = preferences.twist ? 'A twist is allowed. If it fits, hide one in "hiddenTruth" and "twist" (or arc.turn for kishotenketsu), and prepare it with seeds. It is optional, not the point.' : 'Do not plan a twist. Leave "twist" empty; a kishotenketsu turn should then be a gentle change of view rather than a reveal.';
   return [
@@ -223,35 +243,37 @@ const REPLAN = '- The story has been running ahead of its plan: things kept happ
 const REVIEW = '- This update is also a full review. Besides the usual, read the whole notebook against the chat and fix what has drifted: people whose wants, doing, or voice no longer match how they have been; storylines whose plans no longer make sense after what happened; planted details whose payoff no longer fits (give them one that does); openings that can no longer come; steps with no cost; hidden truths the chat has already let out. Keep what still works exactly as it is.\n';
 function presetCheckup(input: CheckupInput): Message[] {
   const { notebook, preferences, reason, review, notes } = input;
+  const sandbox = preferences.planner === 'sandbox';
   const around = happeningsOn(preferences);
   const follow = notebook.happenings?.some(h => h.status === 'following' && h.size === 'teeth');
   const grown = new Set(notebook.happenings?.filter(h => h.status === 'grown').map(h => h.thread));
-  const side = follow || notebook.threads.some(t => grown.has(t.id) && t.status === 'open');
+  const side = follow || notebook.threads.some(t => grown.has(t.id) && t.status !== 'closed');
   // The preset doesn't need due dates, future beats or payoffs from a dormant Grimoire plan.
   // Keep the saved notebook intact so switching back still works.
   const record = { ...notebook, arc: undefined, beats: undefined, seeds: undefined,
-    threads: notebook.threads.map(t => grown.has(t.id) ? t : { id: t.id, title: t.title, people: t.people, status: t.status, closedReason: t.closedReason }) };
+    ...(sandbox ? { story: { cameOut: notebook.story.cameOut, hiddenTruth: notebook.story.hiddenTruth } } : {}),
+    threads: notebook.threads.filter(t => !sandbox || grown.has(t.id) || !t.steps.length).map(t => grown.has(t.id) ? t : { id: t.id, title: t.title, people: t.people, status: t.status, closedReason: t.closedReason }) };
   const { part, replan, held, pace, due, resync, ...context } = input;
-  const count = around ? happeningsNeeded(notebook.happenings) : 0;
+  const count = around ? happeningsNeeded(notebook.happenings, sandbox) : 0;
   return [
     { role: 'system', content: `${SAFETY}
-${PRESET}
+${sandbox ? sandboxRules(preferences, !notebook.life?.length) : PRESET}
 Return {"changes": {...}, "tracker": null or {"fields": [...], "note": ""}}.
 ${around ? refill(count, 'changes.happenings') : ''}"changes" contains only new or changed entries, each complete with its id. Append only new events. Give changed story fields only, each list in full. Use this shape:
-${presetShape(around || !!follow, side)}
+${presetShape(around || !!follow, side, sandbox)}
 Keep people, met status, events, recap, taste and covers current. Mark lies strained when doubted and exposed when uncovered. Move revealed facts verbatim from hiddenTruth or twist into cameOut. A suspicion doesn't count. Preserve existing ids and history. Close a situation only when the chat settles it. Leave any old plans dormant.
 ${notes.length ? 'Honor standing notes as wishes, never events.' : ''}
 ${review ? 'Review the whole record for missed changes in people, relationships and knowledge.' : ''}
-${reason.startsWith(SLIPPING) ? SLIP(reason.slice(SLIPPING.length + 2)) : ''}${preferences.goon ? GOON_PEOPLE : ''}
-${PEOPLE_KEEP}${timeRules(input)}${trackerRules(input)}
-${around || side ? 'The one exception is happenings. Only plan steps for a side storyline grown from one the player followed. Keep its title, hint, sign and cost safe for the narrator. Mark steps shown only when their sign reached the player. Keep every existing step and check quick marks against the chat.' : ''}
-${around ? ROADSIDE_WRITE : ''}${follow ? ROADSIDE_GROW : ''}` },
+${reason.startsWith(SLIPPING) ? SLIP(reason.slice(SLIPPING.length + 2)) : ''}${preferences.goon && !sandbox ? GOON_PEOPLE : ''}
+${sandbox ? LOCAL_PEOPLE : PEOPLE_KEEP}${timeRules(input)}${trackerRules(input)}
+${sandbox && side ? 'Only continue a thread the player actively follows. Pause it if left behind and reopen it if the player returns to it. Keep existing steps. Use a visible sign and a specific opening.' : sandbox ? '' : around || side ? 'The one exception is happenings. Only plan steps for a side storyline grown from one the player followed. Keep its title, hint, sign and cost safe for the narrator. Mark steps shown only when their sign reached the player. Keep every existing step and check quick marks against the chat.' : ''}
+${around ? sandbox ? LOCAL_HAPPENINGS : ROADSIDE_WRITE : ''}${follow ? sandbox ? LOCAL_FOLLOW : ROADSIDE_GROW : ''}` },
     { role: 'user', content: JSON.stringify({ task: 'grimoire-checkup-v1', ...context, notebook: record, ...(around ? { newHappeningsNeeded: count } : {}) }) },
   ];
 }
 
 export function checkupMessages(input: CheckupInput): Message[] {
-  if (input.preferences.planner === 'preset') return presetCheckup(input);
+  if (!storyMode(input.preferences)) return presetCheckup(input);
   const happenings = happeningsOn(input.preferences);
   const away = input.preferences.size !== 'close' && input.away.length ? ' "away" lists people the player has met who have not been seen for a while: give one or two of them a reason to come back soon, through what they want.' : '';
   return [
@@ -297,12 +319,12 @@ export interface TalkInput {
 }
 /** The player talks to Grimoire as co-author: notes, feedback, wishes for where the story goes. */
 export function talkMessages(input: TalkInput): Message[] {
-  if (input.preferences.planner === 'preset' && !input.push) return [
+  if (!storyMode(input.preferences) && !input.push) return [
     { role: 'system', content: `${SAFETY}
-${PRESET}
+${input.preferences.planner === 'sandbox' ? 'Sandbox has no required main plot. ' + RECORD_RULES : PRESET}
 The player is talking to Grimoire outside the story in "exchange". Answer in one or two short sentences. Never reveal plans, private facts or people the player has not met.
 Return {"ask": false, "reply": "...", "changes": null, "note": ""}.
-For a correction to a person, give only changed people with their complete fields in "changes": {${PEOPLE}}. For wishes about the main story, explain that the preset leads it. Never claim to have set a scene in motion. For a move right now, suggest typing $grimoire in the chat.
+For a correction to a person, give only changed people with their complete fields in "changes": {${PEOPLE}}. ${input.preferences.planner === 'sandbox' ? 'There is no fixed plot. They can pin a wish about the world.' : 'For wishes about the main story, explain that the preset leads it.'} Never claim to have set a scene in motion. For a move right now, suggest typing $grimoire in the chat.
 ${input.keep ? 'Put their wish into note as one short spoiler-free standing instruction in their own words.' : 'Leave note empty. They can pin a lasting wish by checking the box.'}
 ${input.mustAct ? 'Do not ask another question.' : 'Only if needed, ask one brief question in reply and set ask true, changes null and note empty.'}` },
     { role: 'user', content: JSON.stringify({ task: 'grimoire-talk-v1', ...input }) },

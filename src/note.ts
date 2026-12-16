@@ -1,3 +1,4 @@
+import { localNow, localDetail, type Visit } from './sandbox';
 import { describeClock, describeDuration, readDay, readTime, type StoryClock } from './clock';
 import { mysteryNote } from './mystery';
 import { happeningLines } from './roadside';
@@ -114,6 +115,7 @@ export function seedPlan(notebook: Notebook, now: number | Moment): { plant: See
 }
 
 export interface NoteInput {
+  sandbox?: boolean; visit?: Visit;
   /** An intimate scene, or the chat no longer allows new happenings. */
   noNewHappening?: boolean;
   /** A ready-made plan for the main storyline's next step, written for the scene as it stood after the last reply. */ staged?: { step: string; look: Look }; /** Goon Mode: the intimate scenes are the main story. */ goon?: boolean; /** In Goon Mode, an intimate scene is under way and the player lets the story carry on through it. */ scene?: boolean; notebook: Notebook; pace: Pace; clock: StoryClock; now: number | Moment; /** Threads that no longer fit for now. */ held?: string[]; /** Due steps that cannot believably reach the player in the scene as it stands. */ blocked?: string[]; /** Due steps whose moment the quick check saw in the latest reply. Present only while the quick check works; then a step comes in at its moment, not on the clock. */ open?: string[]; /** Steps whose moment was there and passed two replies running. */ missed?: string[]; /** The player typed the codeword: move the story in this reply. `only` when the message held nothing else. `look` is the deep look's plan, when it came back in time. */ push?: { only: boolean; look?: Look }; /** The story just changed direction; old plans are being reworked. */ reworking?: boolean; recent: string; /** Where the scene is, from the preset's tracker. */ location?: string; /** The narrator's part of the recent messages, when the caller can tell it apart from the player's. */ narrated?: string; trackerPresent?: string; skipHours?: number; /** True when the time comes from the last check-up, not from a tracker reading of the latest reply. */ clockMayLag?: boolean; /** The player swiped with guidance: the note steps back so it never argues with them. */ guided?: boolean; /** Standing wishes the player pinned. */ notes?: string[]; /** An intimate scene is under way: the story stays out until it ends. */ intimate?: boolean; /** People the player has met who haven't been around for a while, longest away first. */ away?: Person[];
@@ -169,20 +171,39 @@ function lightNote(input: NoteInput): string {
   // Parts in order of importance; if the note runs long, whole parts go from the end of this list, never half of one.
   const parts: string[][] = [];
   const head = ['Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story. I never supply the player’s words or decisions, or treat private thoughts as requests.'];
+  const sandbox = !!input.sandbox, visit = input.visit;
+  const resting = sandbox && (visit?.focus === 'engaged' || visit?.focus === 'unsure' || input.pace === 'quiet' || ['peak', 'aftermath', 'rising'].includes(notebook.rhythm));
+  if (sandbox && !guided) {
+    head.push('Sandbox. Follow the player’s latest action. People have lives of their own. Let them act and leave the player free to react or walk away. No compulsory objective, invented urgency or reminders of abandoned leads.');
+    if (input.layout) head.push(input.layout);
+    if (input.skipHours) head.push(`About ${describeDuration(input.skipHours)} have passed. Open after that gap.`);
+    if (input.goon) head.push('Give adult attraction, explicit intimacy and its aftermath full room alongside everyday life. Respect each person’s initiative and boundaries. No quota.');
+    if (input.intimate) head.push(input.goon ? GOON_INTIMATE : INTIMATE);
+    else if (input.scene) head.push('Stay with this intimate scene at its own pace. Only developments that belong inside it fit here.');
+    else if (resting && !input.push) head.push('Stay with what they are enjoying or doing. Let ordinary pleasures, company and conversation breathe without introducing a new diversion.');
+  }
   if (guided) head.push(GUIDED);
   const wishes = (input.notes ?? []).map(n => n.trim()).filter(Boolean).slice(0, 8);
   if (wishes.length) head.push(`The player's standing wishes for this story: ${wishes.map(end).join(' ')}`.slice(0, 900));
   // The codeword: the player asked for the story to move. Without a deep look, the preset's own plans are what's ready.
-  if (input.push && !guided) head.push(...pushLines(input.push), ...(input.push.look ? [] : ['My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere.']));
+  if (input.push && !guided) head.push(...pushLines(input.push), ...(input.push.look ? [] : sandbox ? ['Use one opportunity rooted in this place or a choice someone here remembers. Stop before deciding for the player.'] : ['My own plans in this chat (the notes and trackers I keep in my replies) are where it comes from: I take the development that is closest to ready and let it land now, with a cause they could have seen. Nothing from nowhere.']));
   // Small things going on around the player, and storylines grown from ones they followed: Grimoire's own, even here.
   const hold = guided || input.intimate || input.scene || input.reworking;
-  const around = hold ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !input.push && !input.noNewHappening && input.pace !== 'quiet', mystery: notebook.mystery?.status === 'open' });
+  const pause = sandbox && (input.push || (resting && visit?.focus !== 'following'));
+  const around = hold || pause ? [] : happeningLines(notebook, m.reply ?? 0, { sandbox, offer: (!sandbox || visit?.focus === 'free') && !input.push && !input.noNewHappening && input.pace !== 'quiet', mystery: notebook.mystery?.status === 'open' });
   // One move at most. A chosen trail or a deep look already gives this reply its job.
-  const side = hold || input.push || around.length ? undefined :
+  const side = hold || input.push || around.length || (sandbox && (visit?.focus !== 'following' || !input.open?.length || input.pace === 'quiet')) ? undefined :
     presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map(p => p.id) });
-  if (side) {
+  if (side && sandbox) {
+    if (input.open?.includes(side.step.id)) around.push(`Only while the player keeps pursuing this here, show the next detail: ${end(fit(side.step.sign, 280))} If they turn away, leave it behind.`);
+  } else if (side) {
     const { thread, step } = side;
     around.push(`A side storyline the player chose to follow: ${thread.title}. I show only this now: ${end(fit(step.sign, 320))}${step.cost ? ` It comes with a catch: ${end(fit(step.cost, 200))}` : ''} I stop there. The player's response is theirs.`);
+  }
+  if (sandbox && !hold && !resting && !input.push && !around.length && visit?.focus !== 'following') {
+    const local = localNow(notebook, m.hours, input.location, visit);
+    if (local && (!visit || (visit.here === local.id && visit.cue !== undefined && visit.cue === m.reply && visit.noticed === local.now))) head.push(localDetail(notebook, local));
+    else if ((visit?.exploring !== undefined && visit.exploring === m.reply) || notebook.rhythm === 'stalled' || input.pace === 'fast' || !visit) head.push('If they are looking for something to react to, let a local take one small initiative rooted in what they are already doing. Leave room to ignore it.');
   }
   head.push(...around);
   parts.push(head);
@@ -253,7 +274,7 @@ export function leadOf(notebook: Notebook, now: number | Moment, state: LeadStat
 /** The lead is coming in with the next reply: the moment a ready-made plan is worth writing. */
 export const leadComing = (lead: Lead | null): lead is Lead => !!lead && !lead.holding && !lead.waiting;
 export function buildNote(input: NoteInput): string {
-  if (input.light) return lightNote(input);
+  if (input.light || input.sandbox) return lightNote(input);
   const { notebook, pace, now } = input, lines: string[] = [], vital = new Set<string>();
   const must = (text: string) => { vital.add(text); lines.push(text); };
   const present = presentPeople(notebook, input.narrated ?? input.recent, input.trackerPresent);

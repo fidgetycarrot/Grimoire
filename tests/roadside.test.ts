@@ -488,3 +488,108 @@ test('a saved happening reaches the final system message ahead of the prefill, w
   await c.setPace('chat-1', 'quiet');
   expect(await c.noteFor('chat-1')).not.toContain(dogs().notice);
 });
+
+describe('a Sandbox chat', () => {
+  const first = 'A folding table holds a free book exchange.', later = 'A reading club has taken over the old table.';
+  const life = [{ id: 'corner', place: 'Bookshop', now: first, later, afterHours: 3, people: ['mira'], since: 0 }];
+  async function run(quick = true, goon = false) {
+    let focus = 'free', intimate = false;
+    const h = host(input => result(Object.fromEntries(Object.keys(input.questions).map(k =>
+      [k, k === 'focus' ? choice(focus) : k === 'rhythm' ? choice('calm') : noul((k === 'intimate' ? intimate : k.startsWith('self_') || k === 'roadside_fits') ? .99 : .01)]))));
+    h.add('assistant', 'Mira waves.' + tracker('Day 1, 18:00', 'The ferry'));
+    await h.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30, quick: { enabled: quick }, intimate: 'allow' }, {});
+    const jobs: any[] = [], changes: any[] = [];
+    const c = new NotebookController(h.api, undefined, () => {}, async messages => {
+      const input = JSON.parse(messages[1].content);
+      jobs.push({ system: messages[0].content, input });
+      return JSON.stringify(input.task === 'grimoire-create-v1' ? { notebook: { story: { question: 'What is happening here?' }, life, people: [sampleNotebook().people[0]], threads: [], happenings: [dogs()], clock: { day: 1, hour: 18 } }, tracker: recipe } : { changes: changes.shift() ?? {}, tracker: null });
+    });
+    c.random = () => 0;
+    await c.create('chat-1', { planner: 'sandbox', goon, mystery: true }); await c.waitForJobs();
+    const play = async (place: string, hour: number, activity = 'free', heat = false) => {
+      focus = activity; intimate = heat;
+      h.add('user', 'I look around.'); h.add('assistant', 'Mira looks up.' + tracker('Day 1, ' + hour + ':00', place));
+      await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+      return c.noteFor('chat-1');
+    };
+    return { c, jobs, changes, play, h };
+  }
+  test('no planned story, one local cue, changed on return and rewound after a swipe', async () => {
+    const { c, jobs, play, h } = await run();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0].system).toContain('"life"');
+    expect(jobs[0].system).not.toMatch(/Set arc.main|preset plans the story|open the next arc/);
+    const initial = (await c.view('chat-1'))!;
+    expect(initial.notebook?.life?.[0].since).toBe(42);
+    expect(initial.tome?.chapter).toBeNull();
+    expect(initial.spent).toBe(false);
+    expect(initial.preferences.mystery).toBeUndefined();
+    expect(await c.macro('pace', 'chat-1')).toBe('');
+    const enter = await play('Bookshop', 19);
+    expect(enter).toContain(first); expect(enter).not.toContain(later);
+    expect(await play('Bookshop', 19)).not.toContain(first);
+    expect(await play('The ferry', 22)).not.toContain(later);
+    const back = await play('Bookshop', 22);
+    expect(back).toContain(later); expect(back).not.toContain(first);
+    expect(JSON.stringify((await c.view('chat-1'))!.tome)).not.toContain(later);
+    const sent: any = await c.intercept([{ role: 'user', content: 'Hello.' }], { chatId: 'chat-1', generationType: 'normal' });
+    expect(sent.messages.at(-1).content).toContain(later);
+    h.messages.splice(-6);
+    expect(await c.noteFor('chat-1')).toContain(first);
+    expect(await c.noteFor('chat-1')).not.toContain(later);
+    expect(jobs).toHaveLength(1);
+  });
+  test('leisure, intimacy and quiet leave room, even on a winning roll. Goon can come and go independently', async () => {
+    const { c, play, jobs, h } = await run(true, true);
+    expect(jobs[0].system).toContain('explicit intimacy');
+    await c.setHappenings('chat-1', false);
+    expect(await play('Bookshop', 19, 'engaged')).not.toContain(first);
+    expect(h.decisionCalls.at(-1).questions.focus).toBeDefined();
+    expect(await play('Bookshop', 19, 'free', true)).not.toContain(first);
+    await c.setHappenings('chat-1', true);
+    await c.setPace('chat-1', 'quiet');
+    expect(await play('Bookshop', 19)).not.toContain(first);
+    await c.setPace('chat-1', 'auto');
+    for (let i = 0; i < 10; i++) expect(await play('Bookshop', 19, 'engaged')).not.toContain(dogs().notice);
+    expect(await play('Bookshop', 19)).toContain(first);
+    const next = await play('Bookshop', 19);
+    expect(next).toContain(dogs().notice);
+    expect(next).toContain('explicit intimacy');
+    await c.setGoon('chat-1', false);
+    expect(await c.noteFor('chat-1')).not.toContain('explicit intimacy');
+    expect((await c.view('chat-1'))!.preferences.planner).toBe('sandbox');
+  });
+  test('a check-up remembers an intervention and a witnessed favor and keeps the world when switching', async () => {
+    const { c, jobs, changes, play } = await run();
+    const changed = 'The shop now lends the table to a local artist.';
+    changes.push({ life: [{ id: 'corner', now: changed }], people: [{ id: 'mira', hint: 'She offers the player a discount for carrying those books.' }] });
+    await c.checkup('chat-1', 'You asked'); await c.waitForJobs();
+    expect(jobs[1].input.notebook.arc).toBeUndefined();
+    expect(jobs[1].system).toContain('Update "life" by id');
+    expect(jobs[1].input.notebook.life[0].now).toBe(first);
+    const note = await play('Bookshop', 22);
+    expect(note).toContain(changed);
+    expect(note).toContain('discount');
+    expect(note).not.toContain(later);
+    await expect(c.push('chat-1', 'chapter')).rejects.toThrow('Sandbox');
+    await expect(c.addMystery('chat-1')).rejects.toThrow('Story');
+    await c.setGoon('chat-1', true);
+    for (const planner of ['grimoire', 'preset', 'sandbox']) {
+      await c.setPlanner('chat-1', planner);
+      const v = (await c.view('chat-1'))!;
+      expect(v.preferences.goon).toBe(true);
+      expect(v.notebook!.life![0].now).toBe(changed);
+      if (planner !== 'sandbox') expect(await c.noteFor('chat-1')).not.toContain(changed);
+    }
+    expect(jobs).toHaveLength(2);
+  });
+  test('local life still works with no decision connection', async () => {
+    const { play, h, jobs } = await run(false);
+    expect(jobs[0].input.newHappeningsNeeded).toBeUndefined();
+    expect(await play('Bookshop', 19)).toContain(first);
+    expect(await play('Bookshop', 19)).not.toContain(first);
+    expect(await play('The ferry', 22)).not.toContain(later);
+    expect(await play('Bookshop', 22)).toContain(later);
+    expect(h.decisionCalls).toHaveLength(0);
+  });
+});

@@ -2041,3 +2041,39 @@ test('a small correction in preset mode reaches the next reply without replacing
   expect(note).toContain('Coin first.');
   expect(note).not.toContain('The main storyline is');
 });
+
+test('Sandbox leaves a Story plan asleep, even past its due date, and restores it on switching back', async () => {
+  const h = host({ decide: () => ({ answers: { focus: { type: 'choice', choice: 'free', confidence: .99 } } }) });
+  h.add('assistant', 'A bell rings.' + tracker('Day 1, 18:00', 'The ferry'));
+  await h.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30, quick: { enabled: true } }, {});
+  const m = model({ create: created, checkup: () => ({ changes: {
+    story: { question: 'Unwanted rewrite' },
+    threads: [{ id: 'storm', title: 'Changed', status: 'closed', closedReason: 'Wrongly closed' }],
+    life: [{ id: 'ferry', place: 'The ferry', now: 'A free crossing for regulars.' }],
+  } }) });
+  const c = new NotebookController(h.api, undefined, () => {}, m.ask);
+  await c.create('chat-1', {}); await c.waitForJobs();
+  await c.setGoon('chat-1', true);
+  const before = (await c.view('chat-1'))!.notebook!;
+  await c.setPlanner('chat-1', 'sandbox');
+  h.add('user', 'I watch the water.'); h.add('assistant', 'The boat rocks.' + tracker('Day 4, 18:00', 'The ferry'));
+  await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+  const decision = h.decisionCalls.at(-1);
+  expect(decision.state.storyQuestion).toBeUndefined();
+  expect(decision.state.openThreads).toEqual([]);
+  expect(decision.questions.due_1).toBeUndefined();
+  await c.checkup('chat-1', 'You asked'); await c.waitForJobs();
+  const job = m.calls.at(-1)!;
+  expect(job.input.notebook.threads).toEqual([]);
+  expect(job.input.notebook.story.question).toBeUndefined();
+  expect(job.messages[0].content).toContain('explicit intimacy');
+  const sandbox = (await c.view('chat-1'))!;
+  expect(sandbox.notebook?.life?.length).toBe(1);
+  expect(sandbox.notebook!.threads).toEqual(before.threads);
+  expect(sandbox.notebook!.story.question).toBe(before.story.question);
+  expect(await c.noteFor('chat-1')).not.toContain(before.threads[1].steps[0].sign);
+  expect(m.calls.some(j => j.task === 'grimoire-stage-v1')).toBe(false);
+  await c.setPlanner('chat-1', 'grimoire');
+  expect((await c.view('chat-1'))!.preferences.goon).toBe(true);
+  expect(await c.noteFor('chat-1')).toContain('What the story is about');
+});

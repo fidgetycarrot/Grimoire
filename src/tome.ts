@@ -81,6 +81,7 @@ export interface TomeView {
 }
 
 export interface TomeInput {
+  sandbox?: boolean;
   messageId: string;
   reply: number;
   latestReply: string;
@@ -302,9 +303,9 @@ export function buildTome(input: TomeInput): TomeView {
   const atBuilding = whereabouts(notebook.buildings ?? [], input.location, input.buildingId ?? '');
 
   // 1. Chapter Crest when a part starts on this reply
-  const isChapterStart = notebook.arc.startReply !== undefined && notebook.arc.startReply === reply && reply > 0;
+  const isChapterStart = !input.sandbox && notebook.arc.startReply !== undefined && notebook.arc.startReply === reply && reply > 0;
   const stageName = STAGE_NAMES[notebook.arc.stage] ?? notebook.arc.stage;
-  const mainThread = notebook.threads.find(t => t.id === notebook.arc.main);
+  const mainThread = input.sandbox ? undefined : notebook.threads.find(t => t.id === notebook.arc.main);
   const mainHasShown = !!mainThread?.steps.some(s => s.status === 'shown');
   const chapter = isChapterStart
     ? {
@@ -615,6 +616,23 @@ export function buildTome(input: TomeInput): TomeView {
     eclipse: worldMovedNow,
   };
 
+  if (input.sandbox) {
+    worldTab.title = rMeta.label;
+    worldTab.body = intimate ? 'This moment is yours.' : 'You can stay here as long as you like. Life goes on elsewhere.';
+    worldTab.footerRight = 'Sandbox';
+    worldTab.isNew = false;
+    worldTab.eclipse = false;
+    worldTab.kicker = 'AROUND YOU';
+    worldTab.short = 'World & Pulse';
+    worldTab.subLabel = PACE_NAMES[pace];
+    worldTab.items = worldItems.slice(0, 2);
+    if (!clueTab.isNew && !notebook.mystery) {
+      clueTab.title = 'Your day is yours';
+      clueTab.body = notebook.recap || 'Follow whatever catches your eye.';
+      clueTab.subLabel = 'Where you left off';
+      clueTab.footerLeft = 'Sandbox';
+    }
+  }
   const tabs: TomeTab[] = [becauseTab, clueTab, castTab, worldTab];
   const newTabs = tabs.filter(t => t.isNew);
   const mode: TomeView['mode'] = intimate
@@ -626,7 +644,7 @@ export function buildTome(input: TomeInput): TomeView {
   const defaultTab: TomeTab['id'] = newTabs[0]?.id ?? (notebook.mystery?.status === 'open' && foundCluesCount > 0 ? 'clue' : 'cast');
 
   const statusLine = mode === 'intimate'
-    ? 'Grimoire has stepped back — story clocks and outside threads are paused while this scene plays out.'
+    ? input.sandbox ? 'Grimoire has stepped back. This moment is yours.' : 'Grimoire has stepped back — story clocks and outside threads are paused while this scene plays out.'
     : newTabs.length > 0
     ? `${newTabs.length} new ${newTabs.length === 1 ? 'mark' : 'marks'} recorded on this reply`
     : `Quiet turn${present.length ? ` · ${present.slice(0, 2).map(p => p.name).join(', ')} present` : ''}`;

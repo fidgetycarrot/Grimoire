@@ -325,9 +325,10 @@ describe('your stories', () => {
   });
 });
 
+const outside = (root: HTMLElement) => [...root.querySelectorAll('details')].filter(d => !d.querySelector('summary')!.textContent!.includes('The notebook')).map(d => d.textContent).join('\n') + [...root.querySelectorAll('.gm-card')].map(c => c.textContent).join('\n');
+
 describe('the mystery in the panel', () => {
   const book = () => { const raw: any = sampleNotebook(); raw.mystery = rawMystery(); for (const t of raw.threads) t.hint = t.hint || 'Something is wrong.'; const nb = stamp(validateNotebook(tidyNotebook(raw)), 40); nb.mystery!.clues[1] = { ...nb.mystery!.clues[1], status: 'found', foundAt: 41 }; return nb; };
-  const outside = (root: HTMLElement) => [...root.querySelectorAll('details')].filter(d => !d.querySelector('summary')!.textContent!.includes('The notebook')).map(d => d.textContent).join('\n') + [...root.querySelectorAll('.gm-card')].map(c => c.textContent).join('\n');
   test('with none, it can be added, with a word on what it should be about', async () => {
     const h = harness(); await tick();
     expect(h.root.textContent).toContain('Once added, a mystery can’t be turned off');
@@ -558,5 +559,33 @@ describe('the record when the preset leads', () => {
     expect(h.button('Start a new chapter')).toBeFalsy();
     expect(h.button('Surprise me')).toBeFalsy();
     expect(h.root.textContent).toContain('$grimoire');
+  });
+});
+
+describe('Sandbox controls', () => {
+  test('start with both Sandbox and Goon, keeping the mystery and shape controls out of the way', async () => {
+    const h = harness({ hasNotebook: false, notebook: null }); await tick();
+    const select = [...h.root.querySelectorAll('select')].find(s => s.textContent?.includes('Sandbox'))!;
+    expect(select.textContent).toContain('Story');
+    const box = (label: string) => [...h.root.querySelectorAll('label')].find(l => l.textContent!.includes(label))!.querySelector('input')!;
+    box('Make it a mystery').checked = true;
+    select.value = 'sandbox'; select.dispatchEvent(new h.window.Event('change', { bubbles: true }));
+    expect(box('Make it a mystery').disabled).toBe(true);
+    box('Goon Mode').checked = true;
+    h.button('Write the notebook')!.click(); await tick();
+    expect(h.requests.find(r => r.action === 'create')!.input.preferences).toMatchObject({ planner: 'sandbox', goon: true, mystery: false });
+  });
+  test('local changes only appear inside the spoiler fold and story controls step aside', async () => {
+    const notebook = { ...sampleNotebook(), life: [{ id: 'shop', place: 'PRIVATE_PLACE', aliases: [], people: [], now: 'PRIVATE_NOW', later: 'PRIVATE_LATER', afterHours: 12 }] };
+    const h = harness({ notebook, preferences: { tone: 'balanced', twist: false, shape: 'auto', lockShape: false, size: 'auto', planner: 'sandbox', goon: true } });
+    await tick();
+    const visible = outside(h.root as unknown as HTMLElement);
+    expect(visible).toContain('Sandbox · Goon Mode on');
+    expect(visible).not.toMatch(/PRIVATE_|Keep one story shape|Add a mystery|Start a new chapter/);
+    expect(h.root.textContent).toContain('PRIVATE_LATER');
+    const goon = [...h.root.querySelectorAll('label')].find(l => l.textContent === 'Goon Mode')!.querySelector('input')!;
+    goon.click(); await tick();
+    expect(h.requests.find(r => r.action === 'goon')!.input).toEqual({ chatId: 'chat-1', goon: false });
+    expect(h.requests.some(r => r.action === 'planner')).toBe(false);
   });
 });

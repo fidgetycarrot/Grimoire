@@ -253,6 +253,7 @@ export function tidyNotebook(value: unknown, previous?: Notebook): unknown {
     taste: (Array.isArray(input.taste) ? input.taste.map(x => plain(x, LIMITS.short)).filter(Boolean) : previous?.taste ?? []).slice(0, 6),
     recap: plain(input.recap, LIMITS.text) || previous?.recap || '',
     ...(mystery ? { mystery } : {}),
+    ...(input.life || previous?.life ? { life: input.life ?? previous?.life } : {}),
     ...(happenings ? { happenings } : {}),
   };
 }

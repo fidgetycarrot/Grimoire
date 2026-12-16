@@ -1,3 +1,4 @@
+import { readLife, updateLife, type LocalLife } from './sandbox';
 import { absoluteHours, type StoryClock } from './clock';
 import type { Alone } from './alone';
 import { carryMysteryTimes, lockMystery, settleMystery, stampMystery, validateMystery, withoutMysteryTimes, type Mystery } from './mystery';
@@ -82,6 +83,7 @@ export interface Room { name: string; /** Other names the chat uses for it. */ a
 export interface Floor { name: string; rooms: Room[] }
 export interface Building { id: string; name: string; aliases: string[]; floors: Floor[] }
 export interface Notebook {
+  /** Local routines, kept separate from the main story. */ life?: LocalLife[];
   version: 1; story: Story; arc: Arc; people: Person[]; threads: Thread[]; beats: Beat[]; seeds: Seed[];
   covers: Cover[];
   buildings: Building[];
@@ -94,7 +96,7 @@ export interface Notebook {
 export type ShapeChoice = Shape | 'auto';
 /** How big the story's world gets: close keeps it to a few places and people; wide keeps adding both; auto lets the card decide. */
 export type StorySize = 'auto' | 'close' | 'wide';
-export interface Preferences { tone: 'light' | 'balanced' | 'dark'; twist: boolean; /** The shape the story starts with; auto lets the model choose. */ shape: ShapeChoice; /** Keep that shape for every part of the story. */ lockShape: boolean; size: StorySize; /** What the player says they enjoy, in their own words. Comes before anything Grimoire works out. */ likes?: string; /** Write the story as a mystery the player can solve. */ mystery?: boolean; /** Who plans the story: Grimoire, or the chat's preset (Grimoire then keeps only people and memory). */ planner?: 'grimoire' | 'preset'; /** Goon Mode: the intimate scenes are the main story, and the plot leads to the next one. */ goon?: boolean; /** Happenings around the player: on unless turned off. */ happenings?: boolean }
+export interface Preferences { tone: 'light' | 'balanced' | 'dark'; twist: boolean; /** The shape the story starts with; auto lets the model choose. */ shape: ShapeChoice; /** Keep that shape for every part of the story. */ lockShape: boolean; size: StorySize; /** What the player says they enjoy, in their own words. Comes before anything Grimoire works out. */ likes?: string; /** Write the story as a mystery the player can solve. */ mystery?: boolean; /** Story is the default. Sandbox keeps the world moving. My preset keeps the record. */ planner?: 'grimoire' | 'preset' | 'sandbox'; /** Independent focus on adult attraction and intimacy. */ goon?: boolean; /** Happenings around the player: on unless turned off. */ happenings?: boolean }
 export const LIMITS = Object.freeze({ sheets: 6, sheet: 2000, own: 3000, people: 24, threads: 12, steps: 6, beats: 16, seeds: 12, events: 40, truths: 12, covers: 10, buildings: 8, floors: 6, rooms: 14, text: 600, short: 160 });
 
 const ID = /^[a-z0-9][a-z0-9-]{0,40}$/;
@@ -264,6 +266,7 @@ export function validateNotebook(value: unknown): Notebook {
     taste: input.taste === undefined ? [] : [...new Set(list(input.taste, 'taste', 6).filter((x): x is string => typeof x === 'string').map(x => x.replace(/\s+/g, ' ').trim().slice(0, LIMITS.short)).filter(Boolean))],
     recap: input.recap === undefined ? '' : text(input.recap, 'recap', LIMITS.text),
     ...(input.mystery ? { mystery: validateMystery(input.mystery, personIds, threadIds) } : {}),
+    ...(Array.isArray(input.life) ? { life: readLife(input.life, personIds) } : {}),
     ...(input.happenings !== undefined ? { happenings: validateHappenings(input.happenings, personIds, threadIds) } : {}),
   };
 }
@@ -275,7 +278,7 @@ export function validateNotebook(value: unknown): Notebook {
  * (they can be marked gone or closed, with a reason), and something that
  * already happened can't un-happen. Code keeps the times it recorded.
  */
-export function mergeRevision(previous: Notebook, revised: Notebook, now: number | Moment, options: { /** The player asked for a mystery: one may be added. */ newMystery?: boolean } = {}): Notebook {
+export function mergeRevision(previous: Notebook, revised: Notebook, now: number | Moment, options: { /** The player asked for a mystery: one may be added. */ newMystery?: boolean; /** Time at the end of a Sandbox check-up. */ worldAt?: number } = {}): Notebook {
   for (const person of previous.people) if (!revised.people.some(p => p.id === person.id)) failMerge(`Keep ${person.name} in the notebook (mark them gone if they have left the story).`);
   for (const thread of previous.threads) {
     const next = revised.threads.find(t => t.id === thread.id);
@@ -300,6 +303,9 @@ export function mergeRevision(previous: Notebook, revised: Notebook, now: number
     if (seed.status !== 'waiting' && next!.status === 'waiting' && !seed.quick) failMerge(`Seed "${seed.id}" was already planted and can't go back to waiting.`);
   }
   const fresh = withoutTimes(holdStage(previous, holdTurn(previous, revised), moment(now)));
+  if (options.worldAt !== undefined) fresh.life = updateLife(previous.life, fresh.life, options.worldAt);
+  else if (previous.life) fresh.life = previous.life;
+  else delete fresh.life;
   // The player's own words about a person stay exactly as they wrote them.
   // A drift fix keeps the reply it was written at while it stays the same; a new one is stamped afresh.
   fresh.people = fresh.people.map(p => { const old = previous.people.find(x => x.id === p.id), { driftAt: _d, ...rest } = p;
@@ -344,6 +350,7 @@ function carryAlone(old: Thread | undefined, thread: Thread): Partial<Thread> {
 /** For edits made by the player: anything may change, but recorded times stay with their ids. */
 export function keepTimes(previous: Notebook, edited: Notebook, now: number | Moment): Notebook {
   const { mystery: _m, happenings: _h, ...fresh } = withoutTimes(edited), mystery = carryMysteryTimes(previous.mystery, edited.mystery), happenings = carryHappeningTimes(previous.happenings, edited.happenings);
+  if (edited.life) fresh.life = updateLife(previous.life?.filter(p => edited.life!.some(l => l.id === p.id)), edited.life, moment(now).hours);
   return stamp({ ...fresh, ...(mystery ? { mystery } : {}), ...(happenings ? { happenings } : {}), story: { ...fresh.story, cameOut: carryRevealed(previous, fresh.story.cameOut) }, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
     const old = previous.threads.find(t => t.id === thread.id);
     return { ...thread, ...(old?.alone?.landed && thread.alone ? { alone: { ...thread.alone, landed: old.alone.landed, ...(old.alone.landedAt !== undefined ? { landedAt: old.alone.landedAt } : {}) } } : {}), ...(old?.startAt !== undefined ? { startAt: old.startAt } : {}), ...(old?.startReply !== undefined ? { startReply: old.startReply } : {}), steps: thread.steps.map(step => {
@@ -356,12 +363,13 @@ export function keepTimes(previous: Notebook, edited: Notebook, now: number | Mo
 export function withoutTimes(notebook: Notebook): Notebook {
   // Quick-check flags go too: a check-up or an edit has the final say.
   const { startReply: _arcStart, opening: _opening, ...arc } = notebook.arc;
-  return { ...notebook, ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), ...(notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
+  return { ...notebook, ...(notebook.life ? { life: notebook.life.map(({ since, ...p }) => p) } : {}), ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), ...(notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
     threads: notebook.threads.map(({ startAt: _start, startReply: _reply, ...thread }) => ({ ...thread, steps: thread.steps.map(({ at: _at, atReply: _atReply, quick: _k, ...step }) => step) })) };
 }
 /** Fill in code-owned times: when a thread began, when a step happened. */
 export function stamp(notebook: Notebook, now: number | Moment): Notebook {
   const m = moment(now), reply = m.reply;
+  if (notebook.life?.some(p => p.since === undefined)) notebook = { ...notebook, life: notebook.life.map(p => ({ ...p, since: p.since ?? m.hours })) };
   if (reply !== undefined && notebook.people.some(p => p.drift && p.driftAt === undefined)) notebook = { ...notebook, people: notebook.people.map(p => p.drift && p.driftAt === undefined ? { ...p, driftAt: reply } : p) };
   const seeds = reply === undefined ? notebook.seeds : notebook.seeds.map(seed => ({ ...seed,
     ...((seed.status === 'planted' || seed.status === 'paid') && seed.plantedAt === undefined ? { plantedAt: reply } : {}), ...(seed.status === 'paid' && seed.paidAt === undefined ? { paidAt: reply } : {}),

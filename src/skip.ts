@@ -76,7 +76,7 @@ export interface Glance {
   /** How far into this part of the story, in replies, of its rough length. */
   part: { elapsed: number; length: number } | null;
 }
-export function glance(notebook: Notebook, moment: Moment): Glance {
+export function glance(notebook: Notebook, moment: Moment, sandbox = false): Glance {
   const open = notebook.threads.filter(t => t.status === 'open');
   let next: number | null = null;
   if (moment.reply !== undefined && moment.waits) for (const thread of open) {
@@ -93,7 +93,7 @@ export function glance(notebook: Notebook, moment: Moment): Glance {
     seeds: { waiting: notebook.seeds.filter(s => s.status === 'waiting').length, planted: notebook.seeds.filter(s => s.status === 'planted').length, paid: notebook.seeds.filter(s => s.status === 'paid').length, echo: notebook.seeds.filter(s => s.status === 'echo').length },
     moments: { possible: notebook.beats.filter(b => b.status === 'possible').length, big: notebook.beats.filter(b => b.status === 'possible' && b.intensity === 'high').length, happened: notebook.beats.filter(b => b.status === 'happened').length },
     people: { total: notebook.people.filter(p => p.status === 'active').length, met: notebook.people.filter(p => p.status === 'active' && p.met).length },
-    ...(notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings), grown: notebook.happenings.filter(h => h.status === 'grown').length } } : {}),
+    ...(notebook.happenings?.length ? { happenings: { ready: readyCount(notebook.happenings, sandbox), grown: notebook.happenings.filter(h => h.status === 'grown').length } } : {}),
     nextInReplies: next, dueNow: dueThreads(notebook, moment).length, part: partProgress(notebook, moment),
   };
 }

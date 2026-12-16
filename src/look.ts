@@ -15,7 +15,7 @@ export interface LookInput {
   /** The player's message without the codeword; empty when it was only the codeword. */
   said: string;
   /** The preset plans the story: its plans are in the replies' trackers, and Grimoire's notebook holds people and memory. */
-  light: boolean;
+  light: boolean; sandbox?: boolean; local?: string;
   notebook: Notebook;
   /** The latest turns, as plain words. */
   chat: Array<{ role: string; content: string }>;
@@ -53,7 +53,7 @@ Return {"move": "...", "cause": "...", "hands": "..."}.
 "cause": what it grows out of, in one sentence: something already in the story that the player could have seen coming.
 "hands": what it puts in front of ${you} at the end, in one sentence: a question put to them, an offer, a demand, something in their hands, someone waiting on their answer.
 How to choose:
-- Grow it from what is already there. ${input.light ? 'This chat\'s preset keeps its own plans in the trackers and notes inside its replies ("raw"): a pressure about to boil over, a loaded detail, someone with an agenda, a branch waiting for its trigger. Prefer cashing in one of those now.' : 'Prefer the next step of a storyline (the main storyline first), then someone who wants something, then a detail mentioned earlier coming back.'} Nothing from nowhere: no stranger with no tie to anything, no sudden disaster, no coincidence that only exists to make something happen.
+- Grow it from what is already there. ${input.sandbox ? 'Use an ordinary opportunity, a local change or a favor someone present remembers. Keep it optional. Do not revive an abandoned objective.' : input.light ? 'This chat\'s preset keeps its own plans in the trackers and notes inside its replies ("raw"): a pressure about to boil over, a loaded detail, someone with an agenda, a branch waiting for its trigger. Prefer cashing in one of those now.' : 'Prefer the next step of a storyline (the main storyline first), then someone who wants something, then a detail mentioned earlier coming back.'} Nothing from nowhere: no stranger with no tie to anything, no sudden disaster, no coincidence that only exists to make something happen.
 - Make it fit where the player is now and what has just happened. Nobody comes through a locked door or into a private moment by force; someone who isn't here needs a reason of their own to come, or the news reaches the player some other believable way.
 - Make it a real development: it changes something or asks something of ${you}, and is about people they know or will care about. It doesn't have to be loud; it has to matter.${input.goon ? `\n- This story is erotic first: prefer a move that builds heat or brings people together (an invitation, a dare, a charged moment, someone wanting ${you}), still earned and in character.` : ''}
 - ${input.said ? `The player wrote an action ("said"). It happens first and fully, as they wrote it; build on it, and use what it gives you (where they looked, who they spoke to).` : `The player's message was only the request: ${you} carries on with what they were already doing, and the world moves.`}
@@ -63,9 +63,9 @@ How to choose:
     task: 'grimoire-look-v1',
     player: input.persona ? { plays: input.persona.name, about: input.persona.description.slice(0, 1500) } : null,
     said: input.said, place: input.place, here: input.present,
-    notes: safe(input.notebook, input.light),
+    notes: { ...safe(input.notebook, input.light), ...(input.sandbox ? { story: undefined, local: input.local } : {}) },
     chat: input.chat,
-    ...(input.light ? { raw: input.raw } : {}),
+    ...(input.light && !input.sandbox ? { raw: input.raw } : {}),
   };
   return [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(material) }];
 }

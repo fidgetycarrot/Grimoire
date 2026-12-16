@@ -1,3 +1,4 @@
+import { sandboxQuestions } from './sandbox';
 import type { DecisionAnswer, DecisionQuestion, DecisionResult } from 'lumiverse-spindle-types';
 import { describeClock, type StoryClock } from './clock';
 import { dueThreads, type Moment, type Notebook, type Rhythm } from './notebook';
@@ -41,7 +42,7 @@ export interface QuickPlan {
   marks: Record<string, { kind: 'step'; thread: string; step: string } | { kind: 'beat'; beat: string } | { kind: 'seed'; seed: string; to: 'planted' | 'paid' } | { kind: 'fits'; thread: string } | { kind: 'truth' } | { kind: 'clue'; clue: string } | { kind: 'reach'; thread: string; step: string } | { kind: 'self'; person: string } | HappeningMark>;
 }
 /** Happenings: whether they are on for this chat, and one that might come in next (code already rolled for it). */
-export interface QuickHappenings { on: boolean; pick?: Happening | null }
+export interface QuickHappenings { sandbox?: boolean; location?: string; on: boolean; pick?: Happening | null }
 /** The happening questions, added to a plan. */
 function withHappenings(plan: QuickPlan, notebook: Notebook, now: number | Moment, happenings?: QuickHappenings): QuickPlan {
   // Turned off, nothing new comes in, but one already under way still runs its course.
@@ -51,6 +52,14 @@ function withHappenings(plan: QuickPlan, notebook: Notebook, now: number | Momen
 }
 
 export function quickQuestions(notebook: Notebook, now: number | Moment, /** The latest exchange, to pick which clues to ask about. */ scene = '', /** The preset plans the story: only what keeps the record true is asked. */ light = false, happenings?: QuickHappenings): QuickPlan {
+  if (happenings?.sandbox) {
+    const plan = lightQuestions(notebook, now, scene, true);
+    Object.assign(plan.questions, sandboxQuestions(notebook, happenings.location));
+    for (const [key, question] of Object.entries(plan.questions)) {
+      if (key.startsWith('reach_')) question.instructions = 'Only answer yes if the player is actively pursuing this particular lead here and now. No remote reminders. ' + question.instructions;
+    }
+    return withHappenings(plan, notebook, now, happenings);
+  }
   if (light) return withHappenings(lightQuestions(notebook, now, scene, !!happenings?.on), notebook, now, happenings);
   return withHappenings(fullQuestions(notebook, now, scene), notebook, now, happenings);
 }
@@ -207,14 +216,15 @@ function lightQuestions(notebook: Notebook, now: number | Moment = 0, scene = ''
 }
 
 /** What the decision model sees: the exchange, and just enough of the notebook to judge it. */
-export function quickState(notebook: Notebook, clock: StoryClock, playerMessage: string, latestReply: string, location?: string) {
+export function quickState(notebook: Notebook, clock: StoryClock, playerMessage: string, latestReply: string, location?: string, sandbox = false) {
   return {
     storyTime: describeClock(clock),
     // The readable prose strips the tracker, which may be the only place named.
     ...(location ? { location: location.slice(0, 200) } : {}),
-    storyQuestion: notebook.story.question,
+    ...(!sandbox ? { storyQuestion: notebook.story.question } : {}),
     people: notebook.people.filter(p => p.status === 'active').map(p => p.name),
-    openThreads: notebook.threads.filter(t => t.status === 'open').map(t => t.title),
+    openThreads: notebook.threads.filter(t => t.status === 'open' && (!sandbox ||
+      notebook.happenings?.some(h => h.status === 'grown' && h.thread === t.id))).map(t => t.title),
     playerMessage, latestReply,
   };
 }
