@@ -1,3 +1,5 @@
+import { localCandidates, readMiss, type Miss } from './detour';
+import type { RoadStatus } from './types';
 import { repeated } from './scene';
 import type { DecisionAnswer, DecisionQuestion, DecisionResult } from 'lumiverse-spindle-types';
 import { NotebookError, type Notebook, type Thread } from './notebook';
@@ -29,9 +31,11 @@ export interface Happening {
   /** How it comes back if the player lets it go: closer, with more at stake. Narrator-safe. */ again: string;
   /** The kinds of places it can happen. */ where: string;
   tone: HappeningTone; size: 'small' | 'teeth';
-  /** Rare: it comes right into the scene and can't be ignored. Only used when the story has stalled. */ loud?: true;
+  /** Older, conspicuous entries. Still optional and limited to stalled stories outside Sandbox. */ loud?: true;
   /** Ids of people and storylines it touches. */ ties: string[];
   status: HappeningStatus;
+  /** Private Sandbox outcome, used only after a confirmed pass. */
+  miss?: Miss;
   /** The storyline it grew into. */ thread?: string;
   // Code-owned: a model can't set these.
   /** The reply it was brought in at. */ at?: number;
@@ -55,7 +59,7 @@ export const ROADSIDE = Object.freeze({
   /** Replies the narrator has to show one before it is put back. */ wait: 2,
   /** Replies after it is shown in which the player can still take it up. */ window: 3,
   /** Replies before one that was let go can come back. */ returnGap: 15,
-  /** Something only walked past comes back this often; something looked at always does. */ ignoredReturn: 1 / 3,
+  /** Outside Sandbox, something walked past may return once. */ ignoredReturn: 1 / 3,
   /** Replies the end of a trail waits for its storyline before the narrator is left to carry it. */ hold: 6,
 });
 export const TONES: readonly HappeningTone[] = ['funny', 'warm', 'sad', 'eerie', 'tense', 'strange'];
@@ -107,7 +111,7 @@ export function tidyHappenings(value: unknown, who: Map<string, string>, threads
     const ties = [...new Set(array(h.ties).map(x => who.get(slug(x)) ?? threads.get(slug(x))).filter((x): x is string => !!x))].slice(0, 4);
     const statusWord = slug(h.status), status = STATUSES.includes(statusWord as HappeningStatus) ? statusWord as HappeningStatus : STATUS_WORDS[statusWord] ?? 'ready';
     const thread = threads.get(slug(h.thread));
-    out.push({ id, notice, trail, behind: plain(h.behind ?? h.truth ?? h.secret, 600), again: plain(h.again ?? h.returns, 300), where: plain(h.where, 160), tone, size, ...(truthy(h.loud) ? { loud: true as const } : {}),
+    out.push({ ...readMiss(h.miss), id, notice, trail, behind: plain(h.behind ?? h.truth ?? h.secret, 600), again: plain(h.again ?? h.returns, 300), where: plain(h.where, 160), tone, size, ...(truthy(h.loud) ? { loud: true as const } : {}),
       ties, status, ...(thread ? { thread } : {}), ...codeOf(h) });
   }
   // Too many: the oldest finished ones go first, then the last ready ones. What is in play always stays.
@@ -141,7 +145,7 @@ export function validateHappenings(value: unknown, personIds: Set<string>, threa
     if (trail.length > ROADSIDE.trail) throw new NotebookError(`${path}.trail has more than ${ROADSIDE.trail} finds.`);
     const status = STATUSES.includes(h.status as HappeningStatus) ? h.status as HappeningStatus : h.status === undefined ? 'ready' : (() => { throw new NotebookError(`${path}.status must be one of: ${STATUSES.join(', ')}.`); })();
     return {
-      id: h.id, notice: text(h.notice, 'notice', 300, true), trail: trail.map((x, j) => text(x, `trail[${j}]`, 300, true)), behind: text(h.behind, 'behind', 600), again: text(h.again, 'again', 300), where: text(h.where, 'where', 160),
+      ...readMiss(h.miss), id: h.id, notice: text(h.notice, 'notice', 300, true), trail: trail.map((x, j) => text(x, `trail[${j}]`, 300, true)), behind: text(h.behind, 'behind', 600), again: text(h.again, 'again', 300), where: text(h.where, 'where', 160),
       tone: TONES.includes(h.tone as HappeningTone) ? h.tone as HappeningTone : 'strange', size: h.size === 'teeth' ? 'teeth' : 'small', ...(h.loud === true ? { loud: true as const } : {}),
       ties: [...new Set(array(h.ties).filter((x): x is string => typeof x === 'string' && (personIds.has(x) || threadIds.has(x))))].slice(0, 4),
       status, ...(typeof h.thread === 'string' && threadIds.has(h.thread) ? { thread: h.thread } : {}), ...codeOf(h),
@@ -240,14 +244,20 @@ export function activeHappening(notebook: Notebook): Happening | undefined {
  * play, a while since the last, not in the opening stretch, and a roll. A loud one only when the story has stalled.
  * Tones rotate, and something coming back goes first.
  */
-export function chooseHappening(notebook: Notebook, reply: number, random: () => number, sandbox = false, recent: string[] = []): Happening | null {
+export function chooseHappening(notebook: Notebook, reply: number, random: () => number, sandbox = false, recent: string[] = [], location?: string): Happening | null {
+  return selectHappening(notebook, reply, random, sandbox, recent, location).pick;
+}
+export function selectHappening(notebook: Notebook, reply: number, random: () => number, sandbox: boolean, recent: string[], location?: string): { pick: Happening | null; reason: RoadStatus } {
   const list = notebook.happenings ?? [];
-  if (!list.length || activeHappening(notebook) || reply < ROADSIDE.gap) return null;
+  if (activeHappening(notebook)) return { pick: null, reason: 'active' };
+  if (!readyCount(list, sandbox)) return { pick: null, reason: 'empty' };
   const last = Math.max(-Infinity, ...list.map(h => h.at ?? -Infinity));
-  if (reply - last < ROADSIDE.gap) return null;
+  if (reply < ROADSIDE.gap || reply - last < ROADSIDE.gap) return { pick: null, reason: 'gap' };
   const stalled = notebook.rhythm === 'stalled';
-  const ready = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || (!sandbox && stalled)));
-  if (!ready.length || random() >= ROADSIDE.chance) return null;
+  const eligible = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || (!sandbox && stalled)));
+  if (!eligible.length) return { pick: null, reason: 'waiting' };
+  if (random() >= ROADSIDE.chance) return { pick: null, reason: 'roll' };
+  const ready = localCandidates(eligible, notebook, location);
   const lastTone = [...list].filter(h => h.at !== undefined).sort((a, b) => b.at! - a.at!)[0]?.tone;
   // Compare what actually appeared, including the narrator's own devices. A deliberate return can still pay off.
   const seen = list.filter(h => h.shownAt !== undefined && reply - h.shownAt <= 40).map(h => h.notice);
@@ -255,7 +265,7 @@ export function chooseHappening(notebook: Notebook, reply: number, random: () =>
   const choices = different.length ? different : ready;
   const returning = ready.filter(h => h.returning), fresh = choices.filter(h => h.tone !== lastTone);
   const pool = returning.length ? returning : fresh.length ? fresh : choices;
-  return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
+  return { pick: pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))], reason: 'checking' };
 }
 /** Bring one in with the next reply. */
 export function offerHappening(notebook: Notebook, id: string, reply: number): Notebook {
@@ -302,9 +312,9 @@ export function happeningQuestions(notebook: Notebook, reply: number, pick?: Hap
 
 const yes = (a: DecisionAnswer | undefined) => a?.type === 'noul' && a.noul >= 0.7;
 const no = (a: DecisionAnswer | undefined) => a?.type === 'noul' && a.noul <= 0.3;
-export interface HappeningOutcome { notebook: Notebook; changed: boolean; /** One with teeth the player just went after: a check-up grows it. */ followed?: string; /** The one that might come in next fits the scene. */ fits?: string }
+export interface HappeningOutcome { passed?: Miss; notebook: Notebook; changed: boolean; /** One with teeth the player just went after: a check-up grows it. */ followed?: string; /** The one that might come in next fits the scene. */ fits?: string }
 /** The quick check's answers about happenings, applied. Only ever moves them forward. */
-export function applyHappenings(notebook: Notebook, marks: Record<string, { kind: string }>, result: DecisionResult, reply: number, random: () => number, movedOn = false): HappeningOutcome {
+export function applyHappenings(notebook: Notebook, marks: Record<string, { kind: string }>, result: DecisionResult, reply: number, random: () => number, movedOn = false, sandbox = false): HappeningOutcome {
   const answers = result.answers as Record<string, DecisionAnswer>;
   const mine = Object.entries(marks).filter((e): e is [string, HappeningMark] => e[1].kind === 'happening');
   const out: HappeningOutcome = { notebook, changed: false };
@@ -336,10 +346,13 @@ export function applyHappenings(notebook: Notebook, marks: Record<string, { kind
       else if (h.size === 'teeth') out.followed = h.id;
     } else {
       if (choice === 'looked') h.engaged = 'looked';
-      if (movedOn && choice === 'ignored') finish();
+      if (choice === 'ignored' && (movedOn || (sandbox && reply - h.shownAt >= ROADSIDE.window))) {
+        finish();
+        if (sandbox && h.miss) out.passed = h.miss;
+      }
       else if (reply - h.shownAt >= ROADSIDE.window) {
         // Let go: something looked at comes back, something walked past now and then. Each comes back once.
-        if (h.again && !h.returning && (h.engaged === 'looked' || random() < ROADSIDE.ignoredReturn)) {
+        if (!sandbox && h.again && !h.returning && (h.engaged === 'looked' || random() < ROADSIDE.ignoredReturn)) {
           const { shownAt: _s, engaged: _e, found: _f, foundAt: _fa, ...rest } = h;
           h = { ...rest, status: 'ready', returning: true, back: reply + ROADSIDE.returnGap };
         } else finish();
@@ -367,13 +380,16 @@ export function happeningLines(notebook: Notebook, reply: number, options: { off
   const short = clip(h.returning && h.again ? h.again : h.notice, 120), notMystery = options.mystery ? ' It has nothing to do with the mystery.' : '';
   if (h.status === 'out' && h.shownAt === undefined) {
     if (!options.offer || (notebook.rhythm !== 'calm' && notebook.rhythm !== 'stalled') || reply - (h.at ?? reply) >= ROADSIDE.wait) return [];
-    const loud = !options.sandbox && (h.loud || h.returning) && notebook.rhythm === 'stalled';
-    if (loud) return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
-    if (h.returning && h.again) return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much; what the player does about it is theirs.${notMystery}`];
+    const loud = !options.sandbox && h.loud && !h.returning && notebook.rhythm === 'stalled';
+    if (loud) return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can pass without the player. Let them choose whether to get involved. I don't explain it or settle it in this reply.${notMystery}`];
+    if (h.returning && h.again) return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much. If ignored, it carries on without them.${notMystery}`];
     return [`Something at the edge of the scene: ${end(h.notice)} Unless the player has moved on or the moment has changed, I show just that in passing: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
   }
   if (h.status === 'out') {
-    if (reply - (h.shownAt ?? reply) >= ROADSIDE.window || !h.trail[0]) return [];
+    // Leave space after a Sandbox player passes by. The quick check can still notice
+    // a change of mind, and an explicit trip to the destination can still reveal it.
+    if (options.sandbox && reply > h.shownAt! && !h.engaged) return [];
+    if (reply - h.shownAt! >= ROADSIDE.window || !h.trail[0]) return [];
     return [`If the player goes after what came up earlier (${short}), this is the first thing they find: ${end(h.trail[0])} I show only that, without explaining what it means. If they don't go after it, I leave it alone.`];
   }
   const found = h.found ?? 0;
@@ -395,12 +411,16 @@ export function happeningRate(log: Array<{ ok: boolean; answers: Record<string, 
   return shown || looked || followed || grown ? { shown, looked, followed, grown } : null;
 }
 
-export const ROADSIDE_SHAPE = `"happenings": [{"id": "dogs-mill-road", "notice": "what reaches the player at the edge of a scene, as it reaches them: a sound, someone passing, a call for help, something out of place (narrator-safe, never an explanation)", "trail": ["what they find first if they go after it", "what they find next", "the last find: for a small one, its payoff; for one with teeth, a threshold where it becomes a storyline"], "behind": "what is really going on, who is behind it, and why (hidden)", "again": "how it comes back later if the player lets it go: closer, with more at stake (narrator-safe)", "where": "the kinds of places it can happen", "tone": "funny|warm|sad|eerie|tense|strange", "size": "small|teeth", "loud": false, "ties": ["ids of people or storylines it touches"], "status": "ready|dropped", "thread": "once one with teeth the player follows grows into a storyline: that thread's id"}]`;
-export const ROADSIDE_WRITE = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
-  - Each is a small story of its own, with someone behind it for reasons of their own. "notice" is only what reaches the player. "trail" is two to four things to find, each a little further in; finds are things discovered, never actions the player takes. For a small one the last find is its payoff (a laugh, a tip, a favor owed, a bit of gossip, a sad little truth); for one with teeth it is a threshold (a door, a name, a body) where it becomes a storyline.
-  - Mix them: about two small for every one with teeth, and tones that vary. Finished ones stay in the list for a while: never repeat one of those, or the same kind of thing. At least one in three touches someone or something already in the story ("ties"); the rest bring in new people and places that make the world bigger, and some lead somewhere else, so following them takes the player out into the world.
-  - Never something that solves the player's problems, hands them an answer, or turns up by convenient coincidence; never a clue to a mystery; never a stock opener (a hooded stranger, a mysterious letter, a dying man with a map). Prefer ordinary life with something off about it.
-  - "loud" is rare, at most one in the set: it comes right into the scene and can't be ignored (a fire, a brawl spilling in, someone bursting through the door). It is only used when the story has stalled.
+export function roadsideShape(sandbox: boolean) {
+  const away = sandbox
+    ? '"miss": {"place":"life id", "afterHours":6, "result":"optional local change if passed up"}'
+    : '"again": "optional later sighting if circumstances change, otherwise empty"';
+  return `"happenings": [{"id":"short-id", "where":"specific place name or venue type", "notice":"one visible or audible detail here", "trail":["first find if pursued", "next find or payoff"], "behind":"private cause", ${away}, "tone":"funny|warm|sad|eerie|tense|strange", "size":"small|teeth", "loud":false, "ties":["person or thread id"], "status":"ready|dropped", "thread":"only for a grown storyline"}]`;
+}
+export const ROADSIDE_SHAPE = roadsideShape(false);
+export const ROADSIDE_WRITE = `- Happenings ("happenings") are optional. Keep three to five ready near here or along plausible routes. Drop stale ready entries. Leave others alone except as below. Vary tones and activities. Reuse a familiar face sometimes. No repeats, stock interruptions, coincidences, plot fixes or mystery clues.
+  - Start with ordinary life and someone pursuing their own goal. Let a detail the player could notice here point beyond the room. Include a detour whose first or second find opens a distinct place, person or activity. Vary scale within the setting. Never assume the player follows. Keep loud false.
+  - Give two to four visible finds, no secrets or player actions. Most end with a small payoff. Use "teeth" when a discovery can grow into a storyline. A missed opportunity may pass for good.
 `;
 export const ROADSIDE_GROW = `  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up at the very next unseen find (the player has seen "found" finds, zero if absent). Carry the remaining trail into the steps in order, without replaying or skipping ahead. If they reached the end, pick up there. Give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
 `;

@@ -106,7 +106,12 @@ export function applyChanges(base: Notebook, changes: unknown): Record<string, u
         list[at] = { ...old, ...(patch.doing !== undefined && patch.doing !== old.doing ? { next: undefined } : {}), ...patch,
           bonds: { ...old.bonds, ...patch.bonds } } as typeof old;
       }
-      else if (at >= 0 && key === 'happenings') list[at] = { ...list[at], ...item };
+      else if (at >= 0 && key === 'happenings') {
+        // A replacement notice has a different cause. Don't carry the earlier outcome over by accident.
+        const old = list[at] as NonNullable<Notebook['happenings']>[number];
+        const patch = item as Partial<typeof old>;
+        list[at] = { ...old, ...(patch.notice && patch.notice !== old.notice ? { miss: undefined } : {}), ...patch };
+      }
       else if (at >= 0) list[at] = item as { id: string };
       else list.push(item as { id: string });
       touched = true;

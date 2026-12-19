@@ -589,3 +589,18 @@ describe('Sandbox controls', () => {
     expect(h.requests.some(r => r.action === 'planner')).toBe(false);
   });
 });
+
+test('Behind the scenes separates fit, delivery and visibility without echoing private labels', async () => {
+  const quickLog = [
+    { reply: 10, road: 'offered', answers: { roadside_fits: .9 } },
+    { reply: 11, road: 'active', sentNotice: true, answers: { roadside_shown: .1 } },
+    { reply: 12, road: 'PRIVATE_CAUSE', sentNotice: false, answers: {} },
+  ].map(r => ({ ...r, at: Date.now(), ok: true, marked: 0, checkup: false, shifted: false, held: 0 }));
+  const h = harness({ quickLog: quickLog as any }, { quick: { enabled: true, connectionId: '', model: '' } });
+  await tick();
+  expect(h.root.textContent).toContain('ready for the next reply');
+  expect(h.root.textContent).toContain('included in the narrator’s note');
+  expect(h.root.textContent).toContain('held out of the narrator’s note');
+  expect(h.root.textContent).toContain('Something came up: 10%');
+  expect(h.root.textContent).not.toContain('PRIVATE_CAUSE');
+});

@@ -1,4 +1,4 @@
-import { personal, timeNext, peopleAt, type Next, type Bonds } from './people';
+import { personal, timeNext, peopleAt, MAX_OFFSCREEN, type Next, type Bonds } from './people';
 import { readLife, updateLife, type LocalLife } from './sandbox';
 import { absoluteHours, type StoryClock } from './clock';
 import type { Alone } from './alone';
@@ -194,7 +194,7 @@ export function validateNotebook(value: unknown): Notebook {
     };
   }), 'people');
   let scheduled = 0;
-  for (const person of people) if (person.next && ++scheduled > 3) delete person.next;
+  for (const person of people) if (person.next && ++scheduled > MAX_OFFSCREEN) delete person.next;
   if (people.filter(p => p.sheet).length > LIMITS.sheets) fail(`Write a sheet for at most ${LIMITS.sheets} people: the ones who matter most.`);
   const personIds = new Set(people.map(p => p.id));
   const threads = unique(list(input.threads, 'threads', LIMITS.threads).map((item, i): Thread => {

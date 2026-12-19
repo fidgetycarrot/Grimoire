@@ -5,7 +5,7 @@ import { markStories } from './badges';
 import { describeDuration } from './clock';
 import type { Notebook, Pace } from './notebook';
 import type { TomeTab, TomeView } from './tome';
-import { CHAPTER_DONE, CHAPTER_WORKING, NO_MYSTERY, VERSION, type ChatView, type Settings, type Snapshot, type StoryListing } from './types';
+import { ROAD_STATUS, CHAPTER_DONE, CHAPTER_WORKING, NO_MYSTERY, VERSION, type ChatView, type Settings, type Snapshot, type StoryListing } from './types';
 
 const CORNER_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 20V6a4 4 0 0 1 4-4h14"/><path d="M6 14V8a2 2 0 0 1 2-2h6"/><circle cx="6" cy="6" r="1.4" fill="currentColor"/></svg>';
 
@@ -498,6 +498,8 @@ export function setup(ctx: SpindleFrontendContext) {
       const outcome = [r.marked ? `marked ${r.marked}` : '', r.shifted ? 'change of direction' : r.checkup ? 'asked for a check-up' : '', r.held ? `held back ${r.held}` : '', r.quiet ? 'intimate scene: nothing offered' : ''].filter(Boolean).join(' · ');
       item.append(el('p', 'gm-small', `Reply ${r.reply} · ${ago(r.at)}${r.ok ? '' : ` · didn’t run${r.error ? `: ${r.error.replace(/\.$/, '')}` : ''}`}${outcome ? ` · ${outcome}` : ''}`));
       const parts: string[] = [];
+      if (r.sentNotice !== undefined) parts.push(r.sentNotice ? 'Encounter included in the narrator’s note' : 'Encounter held out of the narrator’s note');
+      if (r.road && Object.hasOwn(ROAD_STATUS, r.road)) parts.push('Happenings · ' + ROAD_STATUS[r.road]);
       const scene = r.answers.rhythm;
       if (scene && typeof scene === 'object') parts.push(`Scene: ${RHYTHM_WORDS[scene.choice] ?? scene.choice} (${pct(scene.confidence)})`);
       const focus = r.answers.focus;

@@ -666,3 +666,157 @@ describe('a Sandbox chat', () => {
     expect(h.decisionCalls).toHaveLength(0);
   });
 });
+
+describe('optional detours from the diner', () => {
+  const notice = 'The cook mentions a second ferry.';
+  const pier = 'A launch waits at the east pier.';
+  const market = 'A night market is opening across the channel.';
+  const change = 'The vendors have opened a shared stall.';
+  const street = 'A busker is tuning a violin.';
+  const miss = { place: 'market', afterHours: 2, result: change };
+  const diner = (over: Partial<Happening> = {}) => dogs({ id: 'diner', where: 'Diner', notice,
+    behind: 'PRIVATE_CAUSE', again: '', trail: [pier, market], size: 'small', miss, ...over });
+  const pool = [diner(), loaf({ id: 'street', where: 'Street', notice: street }), dogs({ id: 'reef', where: 'Underwater' })];
+
+  async function start(items = pool) {
+    let focus = 'free', engagement = 'ignored', visible = false, found = false, fits = true;
+    const h = host(({ questions }) => result(Object.fromEntries(Object.keys(questions).map(k => [k,
+      k === 'focus' ? choice(focus) : k === 'rhythm' ? choice('calm') : k === 'roadside_engage' ? choice(engagement) :
+      noul((k === 'roadside_fits' ? fits : k === 'roadside_shown' ? visible : k === 'roadside_found' ? found :
+        k.startsWith('self_') || k === 'roadside_still') ? .99 : .01)]))));
+    for (let i = 0; i < 9; i++) {
+      if (i) h.add('user', 'I listen.');
+      h.add('assistant', 'Mira chats.' + tracker('Day 1, 12:00', 'Diner'));
+    }
+    await h.api.userStorage.setJson('settings.json', { connectionId: 'model', every: 30, quick: { enabled: true } }, {});
+    const jobs: string[] = [];
+    const c = new NotebookController(h.api, undefined, () => {}, async messages => {
+      jobs.push(messages[0].content as string);
+      return JSON.stringify(jobs.length === 1 ? { notebook: { story: { question: 'Life in town' },
+        life: [{ place: 'Market', id: 'market', now: 'The stalls are empty.' }],
+        people: sampleNotebook().people.slice(0, 2), threads: [], happenings: items, clock: { day: 1, hour: 12 } }, tracker: recipe } : { changes: {}, tracker: null });
+    });
+    await c.create('chat-1', { planner: 'sandbox' }); await c.waitForJobs();
+    const view = async () => (await c.view('chat-1'))!;
+    const ask = async (text: string, dry = false) => {
+      h.add('user', text);
+      const sent: any = await c.intercept([{ role: 'user', content: text }, { role: 'user', content: 'Preset tail' }, { role: 'assistant', content: 'Prefill' }],
+        { chatId: 'chat-1', generationType: 'normal', isDryRun: dry });
+      expect(sent.messages.at(-1).content).toBe('Prefill');
+      const note: string = sent.messages.at(-2).content;
+      expect(note).not.toContain('PRIVATE_CAUSE');
+      return note;
+    };
+    const answer = async (text: string, where = 'Diner', options: { hour?: number; focus?: string; engagement?: string; fits?: boolean; roll?: number } = {}) => {
+      h.add('assistant', text + tracker('Day 1, ' + (options.hour ?? 12) + ':00', where));
+      focus = options.focus ?? 'free'; engagement = options.engagement ?? 'ignored';
+      visible = text.includes(notice); found = text.includes(pier); fits = options.fits ?? true;
+      c.random = seq(options.roll ?? 0, .99);
+      await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+      return (await view()).quickLog!.at(-1)!;
+    };
+    const show = async () => {
+      await ask('I listen.');
+      expect((await answer('Mira chats.')).road).toBe('offered');
+      const sent = await ask('I look up.');
+      expect(sent).toContain(notice);
+      expect(sent).not.toContain(pier);
+      expect(sent).not.toContain(change);
+      const checked = await answer(notice);
+      expect(checked.sentNotice).toBe(true);
+      expect(checked.answers.roadside_shown).toBeGreaterThan(.7);
+    };
+    return { h, c, jobs, view, ask, answer, show };
+  }
+
+  test('the same winning roll picks the diner, asks about one candidate and leaves a good conversation alone', async () => {
+    const { h, ask, answer, jobs } = await start();
+    await ask('I listen.');
+    const check = await answer('Mira chats.', 'Diner', { focus: 'engaged' });
+    expect(check.road).toBe('protected');
+    expect(h.decisionCalls[0].questions.roadside_fits.instructions).toContain(notice);
+    expect(JSON.stringify(h.decisionCalls[0])).not.toContain(change);
+    expect(JSON.stringify(h.decisionCalls[0])).not.toContain(street);
+    expect(await ask('I keep talking.')).not.toContain(notice);
+    expect(jobs[0]).toContain('a distinct person, place or activity');
+    expect(jobs[0]).toContain('"miss"');
+    expect(jobs).toHaveLength(1);
+    expect(h.decisionCalls).toHaveLength(1);
+  });
+  test('leaving for an unrelated street suppresses the old room. A verified arrival can have its own offer', async () => {
+    const { ask, answer, h } = await start();
+    await ask('I listen.');
+    expect((await answer('Mira chats.', 'Diner', { roll: .8 })).road).toBe('roll');
+    expect(await ask('I leave the diner.')).not.toContain(notice);
+    expect((await answer('The pavement is dry.', 'Street')).road).toBe('offered');
+    expect(h.decisionCalls[1].questions.roadside_fits.instructions).toContain(street);
+    expect(await ask('I look around.')).toContain(street);
+  });
+  for (const action of ['I walk to the east pier.', 'I follow the lead.']) test(action + ' The first find is in this reply, then the next one.', async () => {
+    const { ask, answer, show, view, jobs, h } = await start();
+    await show();
+    const sent = await ask(action);
+    expect(sent).toContain(pier);
+    expect(sent).not.toContain(market);
+    await answer(pier, 'East pier', { focus: 'following', engagement: 'followed' });
+    expect(await ask('I continue.')).toContain(market);
+    expect((await view()).notebook!.life![0].later).toBe('');
+    expect(jobs).toHaveLength(1);
+    expect(h.decisionCalls).toHaveLength(3);
+  });
+  test('a refusal wins even when the player still goes to the same destination', async () => {
+    const { show, ask } = await start();
+    await show();
+    const sent = await ask('"No thanks." I walk to the east pier.');
+    expect(sent).not.toContain(pier);
+    expect(sent).not.toContain(notice);
+  });
+  test('a refusal leaves the opportunity behind. Only the local consequence appears after time passes', async () => {
+    const { ask, answer, show, view, jobs, h, c } = await start();
+    await show();
+    const at = h.messages.length;
+    expect(await ask('I leave the diner.')).not.toContain(pier);
+    const pass = await answer('A gull flies by.', 'Street');
+    expect(pass.road).toBe('passed');
+    const v = await view();
+    expect(v.notebook!.life![0]).toMatchObject({ later: change, since: 36 });
+    expect(v.notebook!.happenings![0].status).toBe('done');
+    expect(JSON.stringify([v.tome, v.quickLog])).not.toContain(change);
+    expect(await ask('I wait.')).not.toContain(change);
+    await answer('The sun sets.', 'Street', { hour: 17 });
+    expect(await ask('I look around.')).not.toContain(change);
+    await answer('The market comes into view.', 'Market', { hour: 18 });
+    expect(await ask('I look around.')).toContain(change);
+    expect(h.decisionCalls).toHaveLength(5);
+    expect(jobs).toHaveLength(1);
+    h.messages.splice(at);
+    expect((await view()).notebook!.life![0].later).toBe('');
+    expect(await c.noteFor('chat-1')).not.toContain(change);
+  });
+  test('an absent regular can act on a missed chance without summoning the player', async () => {
+    const { show, ask, answer, view, c } = await start([diner({ miss: { person: 'cole', afterHours: 2, result: change } })]);
+    await show();
+    await ask('No thanks.');
+    await answer('Mira shrugs.');
+    expect((await view()).notebook!.people[1].next?.doing).toBe(change);
+    expect(await ask('I keep chatting.')).not.toContain(change);
+    await answer('Mira nods.', 'Diner', { hour: 16, focus: 'engaged' });
+    expect((await view()).notebook!.people[1].doing).toBe(change);
+    expect(await c.noteFor('chat-1')).not.toContain(change);
+  });
+  test('a withheld notice, a failed fit or a dry run never counts as delivery or a missed chance', async () => {
+    const { ask, answer, view } = await start();
+    await ask('I listen.');
+    expect((await answer('Mira chats.', 'Diner', { fits: false })).road).toBe('mismatch');
+    await ask('I look up.');
+    await answer('Mira waves.');
+    expect(await ask('I leave the diner.')).not.toContain(notice);
+    expect((await answer('A gull flies by.', 'Street')).sentNotice).toBe(false);
+    expect((await view()).notebook!.life![0].later).toBe('');
+    const other = await start();
+    await other.ask('I wait.');
+    await other.answer('Mira chats.');
+    await other.ask('I listen.', true);
+    expect((await other.answer('A gull flies by.')).sentNotice).toBeUndefined();
+  });
+});

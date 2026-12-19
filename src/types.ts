@@ -10,7 +10,7 @@ import type { Glance, SkipOffer } from './skip';
 import type { TomeView } from './tome';
 
 export const EXTENSION_ID = 'lumiverse_grimoire';
-export const VERSION = '0.44.0';
+export const VERSION = '0.45.0';
 export const MAX_VERSIONS = 16;
 
 /** One saved state of the notebook and the chat history it describes. */
@@ -105,6 +105,9 @@ export interface TalkLine {
  * question (like due_1 or new_turn), and the scene choice with its confidence.
  */
 export interface QuickRecord {
+  road?: RoadStatus;
+  /** Present only when the intercepted request can be matched to this exchange. */
+  sentNotice?: boolean;
   reply: number; at: number; ok: boolean; /** Fixed wording for why it didn't run. */ error?: string;
   answers: Record<string, number | { choice: string; confidence: number }>;
   marked: number; checkup: boolean; shifted: boolean; held: number;
@@ -113,6 +116,26 @@ export interface QuickRecord {
   /** Steps whose moment the reply left open: the next note offers them. */ open?: string[];
   /** People asked about as their whole self, in question order (self_1 is the first). */ selves?: string[]; /** The step a ready-made plan was written for, when the reply's note led with it. */ staged?: string;
 }
+/** Fixed, spoiler-free wording. No notebook text, locations or ids in this report. */
+export const ROAD_STATUS = {
+  empty: 'Nothing ready yet',
+  active: 'An encounter is already in play',
+  gap: 'Leaving space between encounters',
+  waiting: 'Waiting for a suitable moment',
+  roll: 'No encounter on this roll',
+  quiet: 'Quiet pace',
+  protected: 'Giving this scene room',
+  moved: 'You changed direction',
+  updating: 'Plans are being updated',
+  checking: 'Selected one to check',
+  mismatch: 'The selection didn’t fit here',
+  unsure: 'The fit was uncertain',
+  busy: 'It fit, but the scene was busy',
+  local: 'A local detail came first',
+  offered: 'It fit and was ready for the next reply',
+  passed: 'You let it pass',
+} as const;
+export type RoadStatus = keyof typeof ROAD_STATUS;
 export const QUICK_LOG = 40;
 export interface PlayerNote { id: string; text: string; at: number }
 export const TALK_LIMITS = { message: 1000, ideas: 3000, lines: 40, notes: 8, note: 200 } as const;

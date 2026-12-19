@@ -231,12 +231,12 @@ export function quickState(notebook: Notebook, clock: StoryClock, playerMessage:
 
 const yes = (answer: DecisionAnswer | undefined) => answer?.type === 'noul' && answer.noul >= QUICK.yes;
 
-export interface QuickOutcome { /** One with teeth the player just went after: a check-up grows it into a storyline. */ followed?: string; /** The happening that might come in next fits the scene. */ fits?: string; notebook: Notebook; changed: boolean; marked: number; /** Due steps that could not believably reach the player in this scene. */ blocked: string[]; /** Due steps whose moment is here, and that did not happen in this reply. */ open: string[]; needsCheckup: boolean; /** A new problem came up that no storyline covers. */ problem: boolean; /** A problem was solved too easily. */ easyFix: boolean; /** A secret came out. People's notes were written to keep it, so it can't wait. */ revealed: boolean; /** The reply hurried past things that needed room. */ rushing: boolean; /** The player named the mystery's answer, or it came out some other way: a check-up follows at once. */ mysteryEnded: boolean; /** An intimate scene is under way. */ intimate: boolean; /** The story changed direction: rework the notebook. */ shifted: boolean; /** Threads that clearly no longer fit for now. */ held: string[]; /** People who came across as less than themselves in this reply. */ slipping: string[] }
+export interface QuickOutcome { passed?: Happening['miss']; /** One with teeth the player just went after: a check-up grows it into a storyline. */ followed?: string; /** The happening that might come in next fits the scene. */ fits?: string; notebook: Notebook; changed: boolean; marked: number; /** Due steps that could not believably reach the player in this scene. */ blocked: string[]; /** Due steps whose moment is here, and that did not happen in this reply. */ open: string[]; needsCheckup: boolean; /** A new problem came up that no storyline covers. */ problem: boolean; /** A problem was solved too easily. */ easyFix: boolean; /** A secret came out. People's notes were written to keep it, so it can't wait. */ revealed: boolean; /** The reply hurried past things that needed room. */ rushing: boolean; /** The player named the mystery's answer, or it came out some other way: a check-up follows at once. */ mysteryEnded: boolean; /** An intimate scene is under way. */ intimate: boolean; /** The story changed direction: rework the notebook. */ shifted: boolean; /** Threads that clearly no longer fit for now. */ held: string[]; /** People who came across as less than themselves in this reply. */ slipping: string[] }
 /**
  * Apply answers onto the notebook as it is now (it may have changed while the
  * question was out). Only waiting steps and possible beats can be marked.
  */
-export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionResult, now: number | Moment, /** What the player wrote, kept as their guess when they name an answer. */ playerMessage = '', random: () => number = Math.random, movedOn = false): QuickOutcome {
+export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionResult, now: number | Moment, /** What the player wrote, kept as their guess when they name an answer. */ playerMessage = '', random: () => number = Math.random, movedOn = false, sandbox = false): QuickOutcome {
   const hours = typeof now === 'number' ? now : now.hours, reply = typeof now === 'number' ? undefined : now.reply;
   const answers = result.answers as Record<string, DecisionAnswer>;
   let notebook = structuredClone(current);
@@ -274,7 +274,7 @@ export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionR
     if (mysteryEnded) notebook = settleMystery(notebook);
   }
   // Happenings: shown, taken up, followed further, or let go.
-  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random, movedOn);
+  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random, movedOn, sandbox);
   notebook = happened.notebook;
   const rhythm = answers.rhythm;
   let changed = marked > 0 || happened.changed;
@@ -287,7 +287,7 @@ export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionR
   const cameOut = Object.entries(plan.marks).some(([key, mark]) => mark.kind === 'truth' && yes(answers[key]));
   const problem = yes(answers.new_problem), easyFix = yes(answers.easy_fix);
   const slipping = Object.entries(plan.marks).flatMap(([key, mark]) => mark.kind === 'self' && answers[key]?.type === 'noul' && (answers[key] as { noul: number }).noul <= QUICK.no ? [mark.person] : []);
-  return { ...(happened.followed ? { followed: happened.followed } : {}), ...(happened.fits ? { fits: happened.fits } : {}), notebook, changed, marked, blocked, open, needsCheckup: yes(answers.new_turn) || held.length > 0 || cameOut || problem || easyFix, mysteryEnded, problem, easyFix, revealed: cameOut, rushing: yes(answers.rushing), intimate: yes(answers.intimate), shifted: yes(answers.story_shift), held, slipping };
+  return { ...(happened.passed ? { passed: happened.passed } : {}), ...(happened.followed ? { followed: happened.followed } : {}), ...(happened.fits ? { fits: happened.fits } : {}), notebook, changed, marked, blocked, open, needsCheckup: yes(answers.new_turn) || held.length > 0 || cameOut || problem || easyFix, mysteryEnded, problem, easyFix, revealed: cameOut, rushing: yes(answers.rushing), intimate: yes(answers.intimate), shifted: yes(answers.story_shift), held, slipping };
 }
 
 /** Fixed wording only: provider errors can echo what was sent. */

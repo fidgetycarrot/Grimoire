@@ -1,6 +1,7 @@
 // @bun
 // src/people.ts
 var facets = ["boundary", "debt", "friction", "trust", "attraction", "ties"];
+var MAX_OFFSCREEN = 3;
 var clean = (s, max) => typeof s === "string" ? s.replace(/<[^>]*>|\{\{[^}]*\}\}/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
 var fields = (x) => x && typeof x === "object" && !Array.isArray(x) ? x : {};
 function personal(raw, old) {
@@ -68,6 +69,211 @@ function peopleAt(book, hours, present = []) {
   return changed ? { ...book, people } : book;
 }
 
+// src/sandbox.ts
+var storyMode = (p) => p.planner !== "preset" && p.planner !== "sandbox";
+var MAX_PLACES = 12;
+var clean2 = (v, limit) => typeof v === "string" ? v.replace(/<[^>]*>|\{\{[^}]*\}\}|[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit) : "";
+var slug = (v) => clean2(v, 80).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 41).replace(/^-|-$/g, "");
+var words = (v) => Array.isArray(v) ? v : [];
+function readLife(raw, people) {
+  const places = new Map;
+  for (const v of words(raw)) {
+    if (!v || typeof v !== "object")
+      continue;
+    const place = clean2(v.place, 90), id = slug(v.id) || slug(place), now = clean2(v.now, 260);
+    if (!id || !place || !now)
+      continue;
+    const later = clean2(v.later, 260), hours = Number(v.afterHours);
+    const timed = later && later !== now && Number.isFinite(hours) && hours > 0;
+    places.set(id, {
+      id,
+      place,
+      now,
+      aliases: [...new Set(words(v.aliases).map((s) => clean2(s, 60)).filter(Boolean))].slice(0, 4),
+      people: [...new Set(words(v.people).map(slug).filter((id2) => people.has(id2)))].slice(0, 3),
+      later: timed ? later : "",
+      afterHours: timed ? Math.min(8760, Math.max(1, hours)) : 0,
+      ...Number.isFinite(v.since) && v.since >= 0 ? { since: v.since } : {}
+    });
+  }
+  return [...places.values()].slice(-MAX_PLACES);
+}
+function lifeAt(life, hours) {
+  return life.map((p) => p.later && p.since !== undefined && hours >= p.since + p.afterHours ? { ...p, now: p.later, later: "", afterHours: 0, since: p.since + p.afterHours } : p);
+}
+function updateLife(previous = [], changes = [], hours) {
+  const map = new Map(lifeAt(previous, hours).map((p) => [p.id, p]));
+  for (const p of changes) {
+    const old = previous.find((o) => o.id === p.id);
+    const matches = (a) => a && p.now === a.now && p.later === a.later && p.afterHours === a.afterHours;
+    const same = matches(old) || matches(map.get(p.id));
+    if (same) {
+      map.set(p.id, { ...map.get(p.id), aliases: p.aliases, people: p.people, place: p.place });
+      continue;
+    }
+    map.delete(p.id);
+    map.set(p.id, { ...p, since: hours });
+  }
+  return [...map.values()].slice(-MAX_PLACES);
+}
+var normalize = (s) => s.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+function nearby(life, location) {
+  if (!location?.trim())
+    return;
+  const here = " " + normalize(location) + " ";
+  const matches = life.map((p) => ({ p, score: Math.max(0, ...[p.place, ...p.aliases].map(normalize).map((name) => name && here.includes(" " + name + " ") ? name.length : 0)) })).sort((a, b) => b.score - a.score);
+  if (matches[0]?.score && matches[0].score !== matches[1]?.score)
+    return matches[0].p;
+}
+function sandboxQuestions(book, location) {
+  const q = {
+    focus: {
+      type: "choice",
+      instructions: "At the end of the exchange, what has the player chosen to spend time on? A short reply alone says nothing about boredom.",
+      criteria: {
+        engaged: "Enjoying or occupied with the current activity, conversation, shopping, driving, affection, intimacy or quiet company. Let it breathe.",
+        following: "Actively pursuing an opportunity or lead they chose. Stay with it.",
+        free: "Arriving, exploring, looking around, waiting for something to react to, or genuinely out of things to do."
+      }
+    }
+  };
+  if (!location && book.life?.length)
+    q.local_place = {
+      type: "choice",
+      instructions: "Where is the player physically present at the end? A place only mentioned or planned does not count.",
+      criteria: { elsewhere: "Elsewhere or unclear", ...Object.fromEntries(book.life.map((p, i) => ["place_" + i, p.place])) }
+    };
+  return q;
+}
+function visitAfter(book, previous, result, location, hours, reply, allow, checkCue = true) {
+  const focus = result?.answers.focus, place = result?.answers.local_place;
+  const choice = focus?.type === "choice" && focus.confidence >= 0.65 ? focus.choice : "";
+  const life = lifeAt(book.life ?? [], hours);
+  const local = location ? nearby(life, location) : place?.type === "choice" && place.confidence >= 0.7 ? life.find((_, i) => place.choice === "place_" + i) : undefined;
+  const here = local?.id ?? "";
+  const visit = { focus: !result ? "free" : choice === "engaged" || choice === "following" || choice === "free" ? choice : "unsure", here };
+  if (!local) {
+    if (allow && result && visit.focus === "free" && (previous?.focus !== "free" || previous.here))
+      visit.exploring = reply;
+    return visit;
+  }
+  if (previous?.here === here) {
+    if (previous.noticed === local.now)
+      visit.noticed = local.now;
+    if (previous.pending === local.now) {
+      visit.pending = previous.pending;
+      if (previous.retried)
+        visit.retried = true;
+      if (previous.retryAt !== undefined)
+        visit.retryAt = previous.retryAt;
+      const shown = result?.answers.local_shown;
+      if (checkCue && previous.cue !== undefined && shown?.type === "noul") {
+        if (shown.noul >= 0.7) {
+          visit.noticed = local.now;
+          delete visit.pending;
+        } else if (shown.noul <= 0.3 && !previous.retried)
+          visit.retryAt = reply + 3;
+      }
+    }
+  }
+  if (allow && visit.focus === "free" && !visit.noticed) {
+    if (!visit.pending) {
+      visit.pending = local.now;
+      visit.cue = reply;
+    } else if (visit.retryAt !== undefined && reply >= visit.retryAt) {
+      visit.cue = reply;
+      visit.retried = true;
+      delete visit.retryAt;
+    }
+  }
+  return visit;
+}
+function localNow(book, hours, location, visit) {
+  const life = lifeAt(book.life ?? [], hours);
+  return location ? nearby(life, location) : life.find((p) => p.id === visit?.here);
+}
+function localDetail(book, local) {
+  const voice = book.people.find((p) => p.status === "active" && local.people.includes(p.id) && p.voice && normalize(local.now).includes(normalize(p.name)));
+  return `Only if still at ${local.place}, let this be visible in passing unless the chat changed it: ${local.now}` + (voice ? ` If ${voice.name} speaks, their voice is ${voice.voice.slice(0, 120)}.` : "") + " Leave it there if ignored. Never move it elsewhere or play it twice.";
+}
+function sandboxContext(book, location, visit) {
+  const local = location ? nearby(book.life ?? [], location) : book.life?.find((p) => p.id === visit?.here);
+  const chosen = new Set(book.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
+  const question = [location || local?.place, local?.now].filter(Boolean).join(" ") || "Life around the player";
+  return {
+    ...book,
+    arc: { shape: "conflict", stage: "setup", main: "", turn: "" },
+    story: { question, stakes: "", direction: "", hiddenTruth: [], twist: "", cameOut: book.story.cameOut },
+    threads: book.threads.filter((t) => chosen.has(t.id)),
+    seeds: [],
+    beats: [],
+    life: undefined,
+    happenings: undefined
+  };
+}
+
+// src/detour.ts
+var normalize2 = (s) => s.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+var kinds = [
+  "diner restaurant cafe caf\xE9 eatery bistro cafeteria coffeehouse",
+  "pub tavern bar saloon taproom",
+  "store shop market mall shops bazaar",
+  "street streets alley sidewalk intersection boulevard pavement",
+  "road highway freeway roadside motorway",
+  "docks dock wharf marina waterfront pier harbor harbour landing port",
+  "woods forest woodland",
+  "beach shore coastline",
+  "house home apartment residence flat",
+  "station terminal platform",
+  "office workplace",
+  "club nightclub disco"
+].map((group) => new Set(group.split(" ")));
+var generic = new Set("in a an the at on near any around by where for with from of or and to place places town city village local busy quiet public small nearby area district inside outside".split(" "));
+function localCandidates(pool, notebook, location) {
+  if (!location?.trim() || pool.length < 2)
+    return pool;
+  const place = nearby(notebook.life ?? [], location);
+  const names = [location, ...place ? [place.place, ...place.aliases] : []].map(normalize2);
+  const here = new Set(names.flatMap((s) => s.split(" ")));
+  const venues = kinds.filter((group) => [...here].some((w) => group.has(w)));
+  const ranked = pool.map((h) => {
+    const where = normalize2(h.where ?? "");
+    const words2 = where.split(" ").filter((t) => t.length >= 3 && !generic.has(t));
+    const exact = names.some((n) => n && (" " + where + " ").includes(" " + n + " ") && n.split(" ").some((w) => words2.includes(w)));
+    const shared = words2.filter((w) => here.has(w));
+    const score = exact || shared.length >= 2 ? 3 : shared.length ? 2 : venues.some((group) => words2.some((w) => group.has(w))) ? 1 : 0;
+    return { h, score };
+  });
+  const best = Math.max(...ranked.map((x) => x.score));
+  return ranked.filter((x) => x.score === best).map((x) => x.h);
+}
+function readMiss(value) {
+  if (!value || typeof value !== "object")
+    return {};
+  const { place, person, afterHours, result } = value;
+  const valid = (x) => typeof x === "string" && /^[a-z0-9][a-z0-9-]{0,40}$/.test(x);
+  if (place !== undefined && person !== undefined || !valid(place) && !valid(person) || person === "player" || typeof result !== "string" || typeof afterHours !== "number" || !Number.isFinite(afterHours) || afterHours < 1 || afterHours > 8760)
+    return {};
+  const line = result.replace(/<[^>]*>|\{\{[^}]*\}\}/g, " ").replace(/\s+/g, " ").trim();
+  if (!line || line.length > 148)
+    return {};
+  return { miss: { ...valid(place) ? { place } : { person }, afterHours, result: line } };
+}
+function leaveBehind(book, miss, hours, present) {
+  const { result, afterHours } = miss;
+  if (miss.place) {
+    const life = lifeAt(book.life ?? [], hours);
+    const owner2 = life.find((p) => p.id === miss.place);
+    if (!owner2 || owner2.later || owner2.now === result)
+      return book;
+    return { ...book, life: life.map((p) => p === owner2 ? { ...p, later: result, afterHours, since: hours } : p) };
+  }
+  const owner = book.people.find((p) => p.id === miss.person && p.status === "active");
+  if (!owner || owner.id === "player" || owner.next || owner.doing === result || present.some((p) => p.id === owner.id) || book.people.filter((p) => p.next).length >= MAX_OFFSCREEN)
+    return book;
+  return { ...book, people: book.people.map((p) => p === owner ? { ...p, next: { doing: result, afterHours, since: hours } } : p) };
+}
+
 // src/ooc.ts
 var BOUNDED = /\[\s*ooc\s*[:\-\u2013\u2014]?\s*([^\]]*)\]|\(\s*ooc\s*[:\-\u2013\u2014]\s*([^)]*)\)|\(\(([^()]*)\)\)/gi;
 var LEADING = /^\s*(?:\[\s*ooc\s*\]|\(\s*ooc\s*\)|ooc\s*[:\-\u2013\u2014]|\/\/)\s*[:\-\u2013\u2014]?\s*/i;
@@ -104,9 +310,9 @@ function splitOoc(text) {
   const story = paragraphs.map((p) => p.trim()).filter(Boolean).join(`
 
 `);
-  const words = story.replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean).length;
+  const words2 = story.replace(/[^\p{L}\p{N}]+/gu, " ").trim().split(" ").filter(Boolean).length;
   const opens = new RegExp(`^\\s*(?:${BOUNDED.source})`, "i").test(text);
-  return { story, asides, whole: asides.length > 0 && (words === 0 || opens && words < 3) };
+  return { story, asides, whole: asides.length > 0 && (words2 === 0 || opens && words2 < 3) };
 }
 function storyText(text) {
   const split = splitOoc(text);
@@ -407,13 +613,13 @@ function planHistory(turns) {
   const before = turns.slice(0, start);
   if (!before.length)
     return { recent, earlier: [] };
-  const clean2 = before.map((t) => ({ role: t.role, content: told(t, EARLIER.perTurn) }));
-  const total = clean2.reduce((sum, t) => sum + t.content.length, 0);
+  const clean3 = before.map((t) => ({ role: t.role, content: told(t, EARLIER.perTurn) }));
+  const total = clean3.reduce((sum, t) => sum + t.content.length, 0);
   let size = Math.min(Math.max(EARLIER.part, Math.ceil(total / EARLIER.maxParts)), EARLIER.maxPart), perTurn = EARLIER.perTurn;
   const split = () => {
     const parts = [];
     let part = [], used = 0;
-    for (const turn of clean2) {
+    for (const turn of clean3) {
       const piece = turn.content.length > perTurn ? `${turn.content.slice(0, perTurn - 1)}\u2026` : turn.content;
       if (part.length && used + piece.length > size) {
         parts.push(part);
@@ -502,9 +708,9 @@ function sceneFacts(turns, people) {
       if (/\b(?:if|might|would|could|should|imagine|wish|wishes|think|thinks|wonder|wonders|want|wants|remember|dream|hope|maybe|perhaps)\b/i.test(line))
         continue;
       if (/\b(?:hands?|passes?|takes?|gives?|gets? up|stands? up|leaves?|moves?|walks?|turns?|picks? up|drops?|puts?|sets?|opens?|closes?|shuts?|unlocks?|locks?|releases?|removes?|sits?|stands?|faces?|holds?|grabs?|rises?|steps?|slips?)\b/i.test(line)) {
-        const words = line.toLowerCase().match(/[\p{L}]{3,}/gu) ?? [];
+        const words2 = line.toLowerCase().match(/[\p{L}]{3,}/gu) ?? [];
         for (const [key, fact] of facts) {
-          if (/^(?:he|she|they)\b/i.test(line) || words.some((w) => !/^(the|and|with|for|her|his|you)$/.test(w) && fact.toLowerCase().split(/\W+/).includes(w)))
+          if (/^(?:he|she|they)\b/i.test(line) || words2.some((w) => !/^(the|and|with|for|her|his|you)$/.test(w) && fact.toLowerCase().split(/\W+/).includes(w)))
             facts.delete(key);
         }
       }
@@ -536,148 +742,22 @@ function sceneFacts(turns, people) {
     selected.pop();
   return selected.length ? "Last seen, unless since changed: " + selected.join(". ") + "." : "";
 }
-
-// src/sandbox.ts
-var storyMode = (p) => p.planner !== "preset" && p.planner !== "sandbox";
-var MAX_PLACES = 12;
-var clean2 = (v, limit) => typeof v === "string" ? v.replace(/<[^>]*>|\{\{[^}]*\}\}|[\u0000-\u001f]/g, " ").replace(/\s+/g, " ").trim().slice(0, limit) : "";
-var slug = (v) => clean2(v, 80).toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 41).replace(/^-|-$/g, "");
-var words = (v) => Array.isArray(v) ? v : [];
-function readLife(raw, people) {
-  const places = new Map;
-  for (const v of words(raw)) {
-    if (!v || typeof v !== "object")
-      continue;
-    const place = clean2(v.place, 90), id = slug(v.id) || slug(place), now = clean2(v.now, 260);
-    if (!id || !place || !now)
-      continue;
-    const later = clean2(v.later, 260), hours = Number(v.afterHours);
-    const timed = later && later !== now && Number.isFinite(hours) && hours > 0;
-    places.set(id, {
-      id,
-      place,
-      now,
-      aliases: [...new Set(words(v.aliases).map((s) => clean2(s, 60)).filter(Boolean))].slice(0, 4),
-      people: [...new Set(words(v.people).map(slug).filter((id2) => people.has(id2)))].slice(0, 3),
-      later: timed ? later : "",
-      afterHours: timed ? Math.min(8760, Math.max(1, hours)) : 0,
-      ...Number.isFinite(v.since) && v.since >= 0 ? { since: v.since } : {}
-    });
-  }
-  return [...places.values()].slice(-MAX_PLACES);
-}
-function lifeAt(life, hours) {
-  return life.map((p) => p.later && p.since !== undefined && hours >= p.since + p.afterHours ? { ...p, now: p.later, later: "", afterHours: 0, since: p.since + p.afterHours } : p);
-}
-function updateLife(previous = [], changes = [], hours) {
-  const map = new Map(lifeAt(previous, hours).map((p) => [p.id, p]));
-  for (const p of changes) {
-    const old = previous.find((o) => o.id === p.id);
-    const matches = (a) => a && p.now === a.now && p.later === a.later && p.afterHours === a.afterHours;
-    const same = matches(old) || matches(map.get(p.id));
-    if (same) {
-      map.set(p.id, { ...map.get(p.id), aliases: p.aliases, people: p.people, place: p.place });
-      continue;
-    }
-    map.delete(p.id);
-    map.set(p.id, { ...p, since: hours });
-  }
-  return [...map.values()].slice(-MAX_PLACES);
-}
-var normalize = (s) => s.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-function nearby(life, location) {
-  if (!location?.trim())
-    return;
-  const here = " " + normalize(location) + " ";
-  const matches = life.map((p) => ({ p, score: Math.max(0, ...[p.place, ...p.aliases].map(normalize).map((name) => name && here.includes(" " + name + " ") ? name.length : 0)) })).sort((a, b) => b.score - a.score);
-  if (matches[0]?.score && matches[0].score !== matches[1]?.score)
-    return matches[0].p;
-}
-function sandboxQuestions(book, location) {
-  const q = {
-    focus: {
-      type: "choice",
-      instructions: "At the end of the exchange, what has the player chosen to spend time on? A short reply alone says nothing about boredom.",
-      criteria: {
-        engaged: "Enjoying or occupied with the current activity, conversation, shopping, driving, affection, intimacy or quiet company. Let it breathe.",
-        following: "Actively pursuing an opportunity or lead they chose. Stay with it.",
-        free: "Arriving, exploring, looking around, waiting for something to react to, or genuinely out of things to do."
-      }
-    }
-  };
-  if (!location && book.life?.length)
-    q.local_place = {
-      type: "choice",
-      instructions: "Where is the player physically present at the end? A place only mentioned or planned does not count.",
-      criteria: { elsewhere: "Elsewhere or unclear", ...Object.fromEntries(book.life.map((p, i) => ["place_" + i, p.place])) }
-    };
-  return q;
-}
-function visitAfter(book, previous, result, location, hours, reply, allow, checkCue = true) {
-  const focus = result?.answers.focus, place = result?.answers.local_place;
-  const choice = focus?.type === "choice" && focus.confidence >= 0.65 ? focus.choice : "";
-  const life = lifeAt(book.life ?? [], hours);
-  const local = location ? nearby(life, location) : place?.type === "choice" && place.confidence >= 0.7 ? life.find((_, i) => place.choice === "place_" + i) : undefined;
-  const here = local?.id ?? "";
-  const visit = { focus: !result ? "free" : choice === "engaged" || choice === "following" || choice === "free" ? choice : "unsure", here };
-  if (!local) {
-    if (allow && result && visit.focus === "free" && (previous?.focus !== "free" || previous.here))
-      visit.exploring = reply;
-    return visit;
-  }
-  if (previous?.here === here) {
-    if (previous.noticed === local.now)
-      visit.noticed = local.now;
-    if (previous.pending === local.now) {
-      visit.pending = previous.pending;
-      if (previous.retried)
-        visit.retried = true;
-      if (previous.retryAt !== undefined)
-        visit.retryAt = previous.retryAt;
-      const shown = result?.answers.local_shown;
-      if (checkCue && previous.cue !== undefined && shown?.type === "noul") {
-        if (shown.noul >= 0.7) {
-          visit.noticed = local.now;
-          delete visit.pending;
-        } else if (shown.noul <= 0.3 && !previous.retried)
-          visit.retryAt = reply + 3;
-      }
-    }
-  }
-  if (allow && visit.focus === "free" && !visit.noticed) {
-    if (!visit.pending) {
-      visit.pending = local.now;
-      visit.cue = reply;
-    } else if (visit.retryAt !== undefined && reply >= visit.retryAt) {
-      visit.cue = reply;
-      visit.retried = true;
-      delete visit.retryAt;
-    }
-  }
-  return visit;
-}
-function localNow(book, hours, location, visit) {
-  const life = lifeAt(book.life ?? [], hours);
-  return location ? nearby(life, location) : life.find((p) => p.id === visit?.here);
-}
-function localDetail(book, local) {
-  const voice = book.people.find((p) => p.status === "active" && local.people.includes(p.id) && p.voice && normalize(local.now).includes(normalize(p.name)));
-  return `Only if still at ${local.place}, let this be visible in passing unless the chat changed it: ${local.now}` + (voice ? ` If ${voice.name} speaks, their voice is ${voice.voice.slice(0, 120)}.` : "") + " Leave it there if ignored. Never move it elsewhere or play it twice.";
-}
-function sandboxContext(book, location, visit) {
-  const local = location ? nearby(book.life ?? [], location) : book.life?.find((p) => p.id === visit?.here);
-  const chosen = new Set(book.happenings?.filter((h) => h.status === "grown").map((h) => h.thread));
-  const question = [location || local?.place, local?.now].filter(Boolean).join(" ") || "Life around the player";
-  return {
-    ...book,
-    arc: { shape: "conflict", stage: "setup", main: "", turn: "" },
-    story: { question, stakes: "", direction: "", hiddenTruth: [], twist: "", cameOut: book.story.cameOut },
-    threads: book.threads.filter((t) => chosen.has(t.id)),
-    seeds: [],
-    beats: [],
-    life: undefined,
-    happenings: undefined
-  };
+function headsFor(text, visible, next) {
+  const story = splitOoc(text).story;
+  if (/\b(?:no[ ,]+thanks|no thank you|i['\u2019]ll pass|not interested|leave me alone|not today|turn down|pass on|on my own)\b/i.test(story))
+    return false;
+  const lines = actions(story);
+  const clean3 = (s) => s.toLowerCase().replace(/['\u2019]/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const intent = lines.at(-1) ?? "";
+  if (lines.some((s) => /\b(?:ignore|refuse|decline|avoid|skip|instead|without|unless|if|might|maybe|could|wish|imagine|think|don't|don\u2019t|not)\b/i.test(s)))
+    return false;
+  const travel = /^I (?:walk|drive|run|go|ride|head|return|step|wander|move|take off) (?:back )?(?:to|towards?|into|for|over to) (?:the |a |an )?([\p{L}\p{N} \u2019'-]+)$/iu.exec(intent);
+  if (!travel)
+    return false;
+  const target = clean3(travel[1].split(/\s+(?:to (?:see|look|check|find|meet)|and (?:wait|look|watch|listen))\b/i)[0]);
+  if (target.length < 3 || /^(?:here|there|home|him|her|them|it|somewhere|outside|another|my|our|his|their|your)\b/.test(target))
+    return false;
+  return [visible, next].some((s) => (" " + clean3(s) + " ").includes(" " + target + " "));
 }
 
 // src/clock.ts
@@ -1066,6 +1146,7 @@ function tidyHappenings(value, who, threads) {
     const statusWord = slug2(h.status), status = STATUSES.includes(statusWord) ? statusWord : STATUS_WORDS[statusWord] ?? "ready";
     const thread = threads.get(slug2(h.thread));
     out.push({
+      ...readMiss(h.miss),
       id,
       notice,
       trail,
@@ -1119,6 +1200,7 @@ function validateHappenings(value, personIds, threadIds) {
       throw new NotebookError(`${path}.status must be one of: ${STATUSES.join(", ")}.`);
     })();
     return {
+      ...readMiss(h.miss),
       id: h.id,
       notice: text(h.notice, "notice", 300, true),
       trail: trail.map((x, j) => text(x, `trail[${j}]`, 300, true)),
@@ -1219,24 +1301,29 @@ function happeningsNeeded(list, sandbox = false) {
 function activeHappening(notebook) {
   return (notebook.happenings ?? []).find((h) => h.status === "out" || h.status === "following");
 }
-function chooseHappening(notebook, reply, random, sandbox = false, recent = []) {
+function selectHappening(notebook, reply, random, sandbox, recent, location) {
   const list = notebook.happenings ?? [];
-  if (!list.length || activeHappening(notebook) || reply < ROADSIDE.gap)
-    return null;
+  if (activeHappening(notebook))
+    return { pick: null, reason: "active" };
+  if (!readyCount(list, sandbox))
+    return { pick: null, reason: "empty" };
   const last = Math.max(-Infinity, ...list.map((h) => h.at ?? -Infinity));
-  if (reply - last < ROADSIDE.gap)
-    return null;
+  if (reply < ROADSIDE.gap || reply - last < ROADSIDE.gap)
+    return { pick: null, reason: "gap" };
   const stalled = notebook.rhythm === "stalled";
-  const ready = list.filter((h) => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || !sandbox && stalled));
-  if (!ready.length || random() >= ROADSIDE.chance)
-    return null;
+  const eligible = list.filter((h) => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || !sandbox && stalled));
+  if (!eligible.length)
+    return { pick: null, reason: "waiting" };
+  if (random() >= ROADSIDE.chance)
+    return { pick: null, reason: "roll" };
+  const ready = localCandidates(eligible, notebook, location);
   const lastTone = [...list].filter((h) => h.at !== undefined).sort((a, b) => b.at - a.at)[0]?.tone;
   const seen = list.filter((h) => h.shownAt !== undefined && reply - h.shownAt <= 40).map((h) => h.notice);
   const different = ready.filter((h) => !repeated(h.notice, [...seen, ...recent]));
   const choices = different.length ? different : ready;
   const returning = ready.filter((h) => h.returning), fresh = choices.filter((h) => h.tone !== lastTone);
   const pool = returning.length ? returning : fresh.length ? fresh : choices;
-  return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
+  return { pick: pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))], reason: "checking" };
 }
 function offerHappening(notebook, id, reply) {
   return { ...notebook, happenings: (notebook.happenings ?? []).map((h) => {
@@ -1294,7 +1381,7 @@ function happeningQuestions(notebook, reply, pick) {
 }
 var yes = (a) => a?.type === "noul" && a.noul >= 0.7;
 var no = (a) => a?.type === "noul" && a.noul <= 0.3;
-function applyHappenings(notebook, marks, result, reply, random, movedOn = false) {
+function applyHappenings(notebook, marks, result, reply, random, movedOn = false, sandbox = false) {
   const answers = result.answers;
   const mine = Object.entries(marks).filter((e) => e[1].kind === "happening");
   const out = { notebook, changed: false };
@@ -1348,10 +1435,12 @@ function applyHappenings(notebook, marks, result, reply, random, movedOn = false
     } else {
       if (choice === "looked")
         h.engaged = "looked";
-      if (movedOn && choice === "ignored")
+      if (choice === "ignored" && (movedOn || sandbox && reply - h.shownAt >= ROADSIDE.window)) {
         finish();
-      else if (reply - h.shownAt >= ROADSIDE.window) {
-        if (h.again && !h.returning && (h.engaged === "looked" || random() < ROADSIDE.ignoredReturn)) {
+        if (sandbox && h.miss)
+          out.passed = h.miss;
+      } else if (reply - h.shownAt >= ROADSIDE.window) {
+        if (!sandbox && h.again && !h.returning && (h.engaged === "looked" || random() < ROADSIDE.ignoredReturn)) {
           const { shownAt: _s, engaged: _e, found: _f, foundAt: _fa, ...rest } = h;
           h = { ...rest, status: "ready", returning: true, back: reply + ROADSIDE.returnGap };
         } else
@@ -1383,15 +1472,17 @@ function happeningLines(notebook, reply, options) {
   if (h.status === "out" && h.shownAt === undefined) {
     if (!options.offer || notebook.rhythm !== "calm" && notebook.rhythm !== "stalled" || reply - (h.at ?? reply) >= ROADSIDE.wait)
       return [];
-    const loud = !options.sandbox && (h.loud || h.returning) && notebook.rhythm === "stalled";
+    const loud = !options.sandbox && h.loud && !h.returning && notebook.rhythm === "stalled";
     if (loud)
-      return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can't be ignored, but what the player does about it is theirs. I don't explain it or settle it in this reply.${notMystery}`];
+      return [`Something bursts into the scene now: ${end(h.returning && h.again ? h.again : h.notice)} It can pass without the player. Let them choose whether to get involved. I don't explain it or settle it in this reply.${notMystery}`];
     if (h.returning && h.again)
-      return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much; what the player does about it is theirs.${notMystery}`];
+      return [`Something from earlier comes back, closer this time, if it fits now: ${end(h.again)} I show only this much. If ignored, it carries on without them.${notMystery}`];
     return [`Something at the edge of the scene: ${end(h.notice)} Unless the player has moved on or the moment has changed, I show just that in passing: I don't explain it, nobody goes after it, and the scene carries on. Someone with the player may notice it too, but whether to follow it is the player's choice.${notMystery}`];
   }
   if (h.status === "out") {
-    if (reply - (h.shownAt ?? reply) >= ROADSIDE.window || !h.trail[0])
+    if (options.sandbox && reply > h.shownAt && !h.engaged)
+      return [];
+    if (reply - h.shownAt >= ROADSIDE.window || !h.trail[0])
       return [];
     return [`If the player goes after what came up earlier (${short}), this is the first thing they find: ${end(h.trail[0])} I show only that, without explaining what it means. If they don't go after it, I leave it alone.`];
   }
@@ -1420,12 +1511,14 @@ function happeningRate(log, notebook) {
   const grown = (notebook?.happenings ?? []).filter((h) => h.status === "grown").length;
   return shown || looked || followed || grown ? { shown, looked, followed, grown } : null;
 }
-var ROADSIDE_SHAPE = `"happenings": [{"id": "dogs-mill-road", "notice": "what reaches the player at the edge of a scene, as it reaches them: a sound, someone passing, a call for help, something out of place (narrator-safe, never an explanation)", "trail": ["what they find first if they go after it", "what they find next", "the last find: for a small one, its payoff; for one with teeth, a threshold where it becomes a storyline"], "behind": "what is really going on, who is behind it, and why (hidden)", "again": "how it comes back later if the player lets it go: closer, with more at stake (narrator-safe)", "where": "the kinds of places it can happen", "tone": "funny|warm|sad|eerie|tense|strange", "size": "small|teeth", "loud": false, "ties": ["ids of people or storylines it touches"], "status": "ready|dropped", "thread": "once one with teeth the player follows grows into a storyline: that thread's id"}]`;
-var ROADSIDE_WRITE = `- Happenings ("happenings"): small things that go on near the player in a quiet moment, which they can walk past or follow. Grimoire picks the moment and gives the narrator only the notice, then one find at a time if the player follows; you keep the set. Keep three to five with status "ready" that fit where the story is now and where it can go next; when fewer are ready, write new ones, and mark a ready one "dropped" once it no longer fits. Leave alone any that are not "ready", except as said below.
-  - Each is a small story of its own, with someone behind it for reasons of their own. "notice" is only what reaches the player. "trail" is two to four things to find, each a little further in; finds are things discovered, never actions the player takes. For a small one the last find is its payoff (a laugh, a tip, a favor owed, a bit of gossip, a sad little truth); for one with teeth it is a threshold (a door, a name, a body) where it becomes a storyline.
-  - Mix them: about two small for every one with teeth, and tones that vary. Finished ones stay in the list for a while: never repeat one of those, or the same kind of thing. At least one in three touches someone or something already in the story ("ties"); the rest bring in new people and places that make the world bigger, and some lead somewhere else, so following them takes the player out into the world.
-  - Never something that solves the player's problems, hands them an answer, or turns up by convenient coincidence; never a clue to a mystery; never a stock opener (a hooded stranger, a mysterious letter, a dying man with a map). Prefer ordinary life with something off about it.
-  - "loud" is rare, at most one in the set: it comes right into the scene and can't be ignored (a fire, a brawl spilling in, someone bursting through the door). It is only used when the story has stalled.
+function roadsideShape(sandbox) {
+  const away = sandbox ? '"miss": {"place":"life id", "afterHours":6, "result":"optional local change if passed up"}' : '"again": "optional later sighting if circumstances change, otherwise empty"';
+  return `"happenings": [{"id":"short-id", "where":"specific place name or venue type", "notice":"one visible or audible detail here", "trail":["first find if pursued", "next find or payoff"], "behind":"private cause", ${away}, "tone":"funny|warm|sad|eerie|tense|strange", "size":"small|teeth", "loud":false, "ties":["person or thread id"], "status":"ready|dropped", "thread":"only for a grown storyline"}]`;
+}
+var ROADSIDE_SHAPE = roadsideShape(false);
+var ROADSIDE_WRITE = `- Happenings ("happenings") are optional. Keep three to five ready near here or along plausible routes. Drop stale ready entries. Leave others alone except as below. Vary tones and activities. Reuse a familiar face sometimes. No repeats, stock interruptions, coincidences, plot fixes or mystery clues.
+  - Start with ordinary life and someone pursuing their own goal. Let a detail the player could notice here point beyond the room. Include a detour whose first or second find opens a distinct place, person or activity. Vary scale within the setting. Never assume the player follows. Keep loud false.
+  - Give two to four visible finds, no secrets or player actions. Most end with a small payoff. Use "teeth" when a discovery can grow into a storyline. A missed opportunity may pass for good.
 `;
 var ROADSIDE_GROW = `  - One with teeth that the player is following (status "following"): they chose to go after it, so grow it into a side storyline now. Add a thread built from its "behind", whose first step picks up at the very next unseen find (the player has seen "found" finds, zero if absent). Carry the remaining trail into the steps in order, without replaying or skipping ahead. If they reached the end, pick up there. Give it a cost, an "alone", and "involved": true. Then set the happening's "thread" to that thread's id and its status to "grown". Keep what the narrator has already shown; if the chat contradicts "behind", change "behind" to fit the chat.
 `;
@@ -1543,7 +1636,7 @@ function validateNotebook(value) {
   }), "people");
   let scheduled = 0;
   for (const person of people)
-    if (person.next && ++scheduled > 3)
+    if (person.next && ++scheduled > MAX_OFFSCREEN)
       delete person.next;
   if (people.filter((p) => p.sheet).length > LIMITS.sheets)
     fail(`Write a sheet for at most ${LIMITS.sheets} people: the ones who matter most.`);
@@ -2643,6 +2736,8 @@ function lightNote(input) {
   const hold = guided || input.intimate || input.scene || input.reworking;
   const pause = sandbox && (input.push || resting && visit?.focus !== "following");
   const around = hold || pause ? [] : happeningLines(notebook, m.reply ?? 0, { sandbox, offer: (!sandbox || visit?.focus === "free") && !input.push && !input.noNewHappening && input.pace !== "quiet", mystery: notebook.mystery?.status === "open" });
+  if (around.length)
+    input.onNotice?.();
   const side = hold || input.push || around.length || sandbox && (visit?.focus !== "following" || !input.open?.length || input.pace === "quiet") ? undefined : presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map((p) => p.id) });
   if (side && sandbox) {
     if (input.open?.includes(side.step.id))
@@ -2863,6 +2958,8 @@ function buildNote(input) {
     }
   }
   const around = quiet || input.goon && input.scene ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !asked2 && !input.noNewHappening && pace !== "quiet", mystery: notebook.mystery?.status === "open" });
+  if (around.length)
+    input.onNotice?.();
   for (const line of around)
     must(line);
   const shown = new Set(developments.map((d) => d.thread.id));
@@ -3911,7 +4008,7 @@ function quickState(notebook, clock2, playerMessage, latestReply, location, sand
   };
 }
 var yes2 = (answer) => answer?.type === "noul" && answer.noul >= QUICK.yes;
-function applyQuick(current, plan, result, now, playerMessage = "", random = Math.random, movedOn = false) {
+function applyQuick(current, plan, result, now, playerMessage = "", random = Math.random, movedOn = false, sandbox = false) {
   const hours = typeof now === "number" ? now : now.hours, reply = typeof now === "number" ? undefined : now.reply;
   const answers = result.answers;
   let notebook = structuredClone(current);
@@ -3988,7 +4085,7 @@ function applyQuick(current, plan, result, now, playerMessage = "", random = Mat
     if (mysteryEnded)
       notebook = settleMystery(notebook);
   }
-  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random, movedOn);
+  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random, movedOn, sandbox);
   notebook = happened.notebook;
   const rhythm = answers.rhythm;
   let changed = marked > 0 || happened.changed;
@@ -4002,7 +4099,7 @@ function applyQuick(current, plan, result, now, playerMessage = "", random = Mat
   const cameOut = Object.entries(plan.marks).some(([key, mark]) => mark.kind === "truth" && yes2(answers[key]));
   const problem = yes2(answers.new_problem), easyFix = yes2(answers.easy_fix);
   const slipping = Object.entries(plan.marks).flatMap(([key, mark]) => mark.kind === "self" && answers[key]?.type === "noul" && answers[key].noul <= QUICK.no ? [mark.person] : []);
-  return { ...happened.followed ? { followed: happened.followed } : {}, ...happened.fits ? { fits: happened.fits } : {}, notebook, changed, marked, blocked, open, needsCheckup: yes2(answers.new_turn) || held.length > 0 || cameOut || problem || easyFix, mysteryEnded, problem, easyFix, revealed: cameOut, rushing: yes2(answers.rushing), intimate: yes2(answers.intimate), shifted: yes2(answers.story_shift), held, slipping };
+  return { ...happened.passed ? { passed: happened.passed } : {}, ...happened.followed ? { followed: happened.followed } : {}, ...happened.fits ? { fits: happened.fits } : {}, notebook, changed, marked, blocked, open, needsCheckup: yes2(answers.new_turn) || held.length > 0 || cameOut || problem || easyFix, mysteryEnded, problem, easyFix, revealed: cameOut, rushing: yes2(answers.rushing), intimate: yes2(answers.intimate), shifted: yes2(answers.story_shift), held, slipping };
 }
 function quickError(error) {
   const message = error instanceof Error ? error.message : String(error ?? "");
@@ -4209,7 +4306,8 @@ ${p.goon ? "Give adult desire, explicit intimacy and changing relationships real
 }
 var LOCAL_PEOPLE = `Keep distinct voices and personal ties. Refresh sheets only when needed. If someone slips out of character, give a short, narrator-safe correction in "drift", then clear it when they sound like themselves. Preserve an established boundary even if their wants have not changed. Never turn private thoughts into invitations.
 `;
-var LOCAL_HAPPENINGS = `Keep optional happenings grounded in local activities. Each has a private cause and two to four visible discoveries. Vary tones and reuse established people where natural. A small one can simply be enjoyable. Use "teeth" for an opportunity with room to grow. Keep loud false. Drop any old loud entries still marked ready. No manufactured urgency, stock strangers or messages chasing the player. Drop stale ready entries. Reuse follows in people and life.
+var LOCAL_HAPPENINGS = `Root optional happenings in ordinary local activity. Vary tones and familiar faces. Drop stale or loud ready entries. Keep loud false. No manufactured urgency or pursuit. Give 2\u20134 visible finds, never player actions. Some end small. Use "teeth" for room to grow. Include a detail noticeable here that can lead to a distinct person, place or activity within this setting. Name the destination in the first find when relevant.
+For one fitting opportunity, "miss" may change one existing place without a pending change, or use "person" instead of "place" for an absent regular without "next". Give a short, lasting, narrator-safe result of their own choices. No summons, secrets or assumed player actions. Otherwise omit "miss".
 `;
 var LOCAL_FOLLOW = `For a "following" happening with teeth, create an optional thread starting at the very next unseen find (skip "found" finds). Preserve what has happened. Link its id in the happening's "thread" and set status "grown". Each further step needs the player's continued pursuit. If they leave, let people carry on locally. No compulsory catch or cost.`;
 function presetShape(around, side = false, sandbox = false) {
@@ -4219,7 +4317,7 @@ ${PEOPLE},
 ${sandbox ? LIFE + `,
 ` : ""}${side ? sandbox ? OPTIONAL : THREADS : ' "threads": [{"id": "short-id", "title": "an ongoing situation", "people": [], "status": "open|closed", "closedReason": "", "steps": []}]'},
 ${RECORD}${around ? `,
- ` + ROADSIDE_SHAPE : ""}
+ ` + roadsideShape(sandbox) : ""}
 }`;
 }
 function refill(count3, path) {
@@ -4519,9 +4617,11 @@ function applyChanges(base, changes) {
           ...patch,
           bonds: { ...old.bonds, ...patch.bonds }
         };
-      } else if (at >= 0 && key === "happenings")
-        list2[at] = { ...list2[at], ...item };
-      else if (at >= 0)
+      } else if (at >= 0 && key === "happenings") {
+        const old = list2[at];
+        const patch = item;
+        list2[at] = { ...old, ...patch.notice && patch.notice !== old.notice ? { miss: undefined } : {}, ...patch };
+      } else if (at >= 0)
         list2[at] = item;
       else
         list2.push(item);
@@ -5727,8 +5827,26 @@ function guessRecipe(replies) {
 }
 
 // src/types.ts
-var VERSION = "0.44.0";
+var VERSION = "0.45.0";
 var MAX_VERSIONS = 16;
+var ROAD_STATUS = {
+  empty: "Nothing ready yet",
+  active: "An encounter is already in play",
+  gap: "Leaving space between encounters",
+  waiting: "Waiting for a suitable moment",
+  roll: "No encounter on this roll",
+  quiet: "Quiet pace",
+  protected: "Giving this scene room",
+  moved: "You changed direction",
+  updating: "Plans are being updated",
+  checking: "Selected one to check",
+  mismatch: "The selection didn\u2019t fit here",
+  unsure: "The fit was uncertain",
+  busy: "It fit, but the scene was busy",
+  local: "A local detail came first",
+  offered: "It fit and was ready for the next reply",
+  passed: "You let it pass"
+};
 var QUICK_LOG = 40;
 var TALK_LIMITS = { message: 1000, ideas: 3000, lines: 40, notes: 8, note: 200 };
 var DEFAULT_SETTINGS = { connectionId: "", backupId: "", maxOutputTokens: 16000, reasoningMode: "inherit", checkupReasoning: "low", checkupConnectionId: "", checkupModel: "", lookWait: 15, every: 8, quick: { enabled: false, connectionId: "", model: "" }, wait: "medium", homeList: true, intimate: "protect", memories: true, replyCard: true };
@@ -5791,7 +5909,24 @@ function quickLog(value) {
           answers[key] = { choice: c.choice.slice(0, 20), confidence: Number(c.confidence) };
       }
     }
-    return Number.isInteger(x.reply) ? [{ reply: Number(x.reply), at: Number(x.at) || 0, ok: x.ok === true, ...typeof x.error === "string" && x.error ? { error: x.error.slice(0, 200) } : {}, answers, marked: Number(x.marked) || 0, checkup: x.checkup === true, shifted: x.shifted === true, held: Number(x.held) || 0, ...x.quiet === true ? { quiet: true } : {}, ...ids2(x, "steps"), ...ids2(x, "open"), ...ids2(x, "selves"), ...typeof x.staged === "string" ? { staged: x.staged.slice(0, 80) } : {} }] : [];
+    return Number.isInteger(x.reply) ? [{
+      reply: Number(x.reply),
+      at: Number(x.at) || 0,
+      ok: x.ok === true,
+      ...typeof x.road === "string" && Object.hasOwn(ROAD_STATUS, x.road) ? { road: x.road } : {},
+      ...typeof x.sentNotice === "boolean" ? { sentNotice: x.sentNotice } : {},
+      ...typeof x.error === "string" && x.error ? { error: x.error.slice(0, 200) } : {},
+      answers,
+      marked: Number(x.marked) || 0,
+      checkup: x.checkup === true,
+      shifted: x.shifted === true,
+      held: Number(x.held) || 0,
+      ...x.quiet === true ? { quiet: true } : {},
+      ...ids2(x, "steps"),
+      ...ids2(x, "open"),
+      ...ids2(x, "selves"),
+      ...typeof x.staged === "string" ? { staged: x.staged.slice(0, 80) } : {}
+    }] : [];
   });
 }
 function quickRecord(reply, result, outcome, plan) {
@@ -7265,7 +7400,8 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     await this.api.userStorage.setJson("settings.json", settings, { userId: this.userId });
     return settings;
   }
-  async noteFor(chatId, exclude, guided = false, push, rejected = "") {
+  notices = new Map;
+  async noteFor(chatId, exclude, guided = false, push, rejected = "", trackNotice = false) {
     return this.serial(chatId, async () => {
       const state = await this.load(chatId);
       if (!state?.enabled || !state.versions.length)
@@ -7311,7 +7447,20 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
       }
       const facts = leaving || state.skipHours ? "" : sceneFacts(window, this.presentNow(live));
       const book = state.preferences.planner === "sandbox" ? peopleAt(live.version.notebook, live.now) : live.version.notebook;
-      return buildNote({ holdFor, facts, ...push ? { push } : {}, light: !storyMode(state.preferences), sandbox: state.preferences.planner === "sandbox", visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? "" : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
+      const current = activeHappening(book);
+      const find = current?.trail[current.found ?? 0];
+      const pursuing = current && find && current.shownAt !== undefined && (current.status === "following" || reply - current.shownAt < ROADSIDE.window) && action && last && !guided && !alternate && !push && !state.intimateNow && !this.reworking(state, live) && headsFor(last.content, current.returning && current.again ? current.again : current.notice, find);
+      const direction = pursuing ? "Respect the move. Only if they reach the place and pursue the lead, the next thing visible there is " + find + " Leave their response to them. If they turn aside, let it go." : holdFor;
+      let included = false;
+      const note = buildNote({ holdFor: direction, onNotice: () => {
+        included = true;
+      }, facts, ...push ? { push } : {}, light: !storyMode(state.preferences), sandbox: state.preferences.planner === "sandbox", visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...goon ? { goon } : {}, ...scene ? { scene } : {}, ...staged ? { staged } : {}, blocked: state.blocked ?? [], ...watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}, away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? "" : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map((n) => n.text) });
+      if (trackNotice && current?.status === "out" && current.shownAt === undefined) {
+        if (this.notices.size >= 64)
+          this.notices.delete(this.notices.keys().next().value);
+        this.notices.set(chatId, { key: live.prints.slice(-2).join("/"), id: current.id, included });
+      }
+      return note;
     });
   }
   async macro(name, chatId) {
@@ -7376,7 +7525,7 @@ ${character.personality}`, persona?.description ?? "", storySoFar];
     } else if (typed && guided)
       this.noteCodeword(context.chatId, "Not used: a swipe with guidance is your say on the reply, so the word steps back.");
     try {
-      note = await this.noteFor(context.chatId, exclude, guided, push, rejected);
+      note = await this.noteFor(context.chatId, exclude, guided, push, rejected, !context.isDryRun);
     } catch {
       return messages;
     }
@@ -7689,7 +7838,17 @@ ${recallNote(recall)}`;
       const sandbox = live.state.preferences.planner === "sandbox";
       const around = happeningsOn(live.state.preferences);
       const change = playerChange(said);
-      const pick2 = around && !change && live.state.pace !== "quiet" && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox, live.replies.slice(0, 4).map((r) => readable(r, 3000))) : null;
+      const receipt = this.notices.get(chatId);
+      this.notices.delete(chatId);
+      const sentNotice = receipt && receipt.key === live.prints.slice(-3, -1).join("/") && activeHappening(live.version.notebook)?.id === receipt.id ? receipt.included : undefined;
+      const place = live.values.location;
+      const tracker = live.state.recipe.fields.find((f) => f.name === "location");
+      const arrived = !!(change === "leave" && place && live.version.location && place !== live.version.location && tracker && (tracker.source.kind === "variable" || readField(tracker, reply.content, {}) === place));
+      const blocked = live.state.pace === "quiet" ? "quiet" : live.state.intimateNow ? "protected" : this.reworking(live.state, live) ? "updating" : change && !arrived ? "moved" : undefined;
+      const location = place || (sandbox ? localNow(live.version.notebook, live.now, undefined, live.version.visit)?.place : undefined);
+      const selection = around && !blocked ? selectHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox, live.replies.slice(0, 4).map((r) => readable(r, 3000)), location) : undefined;
+      const pick2 = selection?.pick ?? null;
+      let road = around ? blocked ?? selection?.reason : undefined;
       const plan = quickQuestions(live.version.notebook, live.moment, `${said}
 ${readable(reply.content, 8000)}
 ${live.values.location ?? ""}`, light, { on: around, pick: pick2, sandbox, location: live.values.location });
@@ -7752,7 +7911,15 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2, sandbox, locat
           state.pushed = { ...state.pushed, landed: pushAnswer.noul >= 0.7 };
         if (result && covers(live.prints, now.prints) && live.state.preferences.planner === state.preferences.planner) {
           const movedOn = !!change || !!(live.version.location && live.values.location && live.version.location !== live.values.location);
-          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random, movedOn);
+          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random, movedOn, sandbox);
+          if (outcome.passed) {
+            road = "passed";
+            outcome.notebook = leaveBehind(outcome.notebook, outcome.passed, now.now, this.presentNow(now));
+          }
+          if (pick2) {
+            const fit2 = result.answers.roadside_fits;
+            road = outcome.fits === pick2.id ? "busy" : fit2?.type === "noul" && fit2.noul <= 0.3 ? "mismatch" : "unsure";
+          }
           const nbNow = outcome.notebook;
           const sameCue = pending?.pending === now.version.visit?.pending && pending?.here === now.version.visit?.here && pending?.cue === now.version.visit?.cue && now.moment.reply === live.moment.reply;
           const visit = sandbox ? visitAfter(nbNow, now.version.visit, result, now.values.location, now.now, now.moment.reply ?? 0, !outcome.intimate && state.pace !== "quiet" && ["stalled", "calm"].includes(nbNow.rhythm) && !nbNow.happenings?.some((h) => h.status === "out" || h.status === "following"), !!plan.questions.local_shown && sameCue) : undefined;
@@ -7769,9 +7936,14 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2, sandbox, locat
               present: presentPeople(nb, this.narrated(now), this.listed(now)).map((p) => p.id)
             };
             const busy = sandbox ? visit?.focus !== "free" || visit.cue !== undefined : light ? !!presetSide(nb, now.moment, scene) : outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, scene));
-            if (still && quiet2 && loudOk && !busy && state.pace !== "quiet") {
+            if (visit?.cue !== undefined)
+              road = "local";
+            else if (visit && visit.focus !== "free")
+              road = "protected";
+            if (still && quiet2 && loudOk && !busy && state.pace !== "quiet" && live.prints.length === now.prints.length) {
               outcome.notebook = offerHappening(nb, pick2.id, now.moment.reply ?? 0);
               outcome.changed = true;
+              road = "offered";
             }
           }
           if (outcome.changed) {
@@ -7821,7 +7993,14 @@ ${live.values.location ?? ""}`, light, { on: around, pick: pick2, sandbox, locat
             }
           }
         }
-        state.quickLog = [...state.quickLog, { ...quickRecord(live.moment.reply ?? 0, result, outcome, plan), ...error ? { error } : {}, ...quiet ? { quiet: true } : {}, ...stagedKey ? { staged: stagedNow.step } : {} }].slice(-QUICK_LOG);
+        state.quickLog = [...state.quickLog, {
+          ...quickRecord(live.moment.reply ?? 0, result, outcome, plan),
+          ...road ? { road } : {},
+          ...sentNotice !== undefined ? { sentNotice } : {},
+          ...error ? { error } : {},
+          ...quiet ? { quiet: true } : {},
+          ...stagedKey ? { staged: stagedNow.step } : {}
+        }].slice(-QUICK_LOG);
         if (outcome && !extra && storyMode(state.preferences) && !this.reworking(state, now)) {
           const shut = state.intimateNow && settings.intimate === "protect", scene = !!state.preferences.goon && state.intimateNow && settings.intimate === "allow";
           const lead = leadOf(now.version.notebook, now.moment, { pace: state.pace, held: state.held, blocked: state.blocked, open: state.open ?? [], present: presentPeople(now.version.notebook, this.narrated(now), this.listed(now)).map((p) => p.id), quiet: shut, scene });

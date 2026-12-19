@@ -1,5 +1,6 @@
 import { peopleAt } from './people';
-import { device, playerChange, sceneFacts } from './scene';
+import { leaveBehind } from './detour';
+import { device, headsFor, playerChange, sceneFacts } from './scene';
 import { storyMode, lifeAt, localNow, localDetail, sandboxContext, visitAfter, type Visit } from './sandbox';
 import type { SpindleAPI, LlmMessageDTO, InterceptorContextDTO, InterceptorResultDTO } from 'lumiverse-spindle-types';
 import { absoluteHours, advanceClock, describeClock, describeDuration, durationHours, type StoryClock } from './clock';
@@ -31,9 +32,9 @@ import { checkLook, LOOK_TOKENS, lookMessages, stageMessages, type Look } from '
 import { CARRY_ON, hasCodeword, stripCodeword } from './codeword';
 import type { DecisionResult } from 'lumiverse-spindle-types';
 import { checkRecipe, guessRecipe, readField, readTracker, trackerText, validateRecipe, type FieldType, type Recipe } from './tracker';
-import { CHAPTER_DONE, CHAPTER_WORKING, NO_MYSTERY, DEFAULT_PREFERENCES, DEFAULT_SETTINGS, MAX_VERSIONS, QUICK_LOG, TALK_LIMITS, type QuickRecord, VERSION, type ChatState, type PlayerNote, type TalkLine, type ChatView, type MemoryView, type Job, type Settings, type Snapshot, type StoryListing, type Version } from './types';
+import { ROAD_STATUS, type RoadStatus, CHAPTER_DONE, CHAPTER_WORKING, NO_MYSTERY, DEFAULT_PREFERENCES, DEFAULT_SETTINGS, MAX_VERSIONS, QUICK_LOG, TALK_LIMITS, type QuickRecord, VERSION, type ChatState, type PlayerNote, type TalkLine, type ChatView, type MemoryView, type Job, type Settings, type Snapshot, type StoryListing, type Version } from './types';
 import { uuid } from './safe-id';
-import { carryProgress, chooseHappening, happeningRate, happeningsOn, mergeHappenings, happeningsNeeded, offerHappening, readyCount } from './roadside';
+import { activeHappening, carryProgress, selectHappening, ROADSIDE, happeningRate, happeningsOn, mergeHappenings, happeningsNeeded, offerHappening, readyCount } from './roadside';
 
 const record = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 const PACES: Pace[] = ['auto', 'quiet', 'fast'];
@@ -70,7 +71,9 @@ function quickLog(value: unknown): QuickRecord[] {
       if (typeof a === 'number' && Number.isFinite(a)) answers[key] = a;
       else { const c = record(a); if (typeof c.choice === 'string' && Number.isFinite(Number(c.confidence))) answers[key] = { choice: c.choice.slice(0, 20), confidence: Number(c.confidence) }; }
     }
-    return Number.isInteger(x.reply) ? [{ reply: Number(x.reply), at: Number(x.at) || 0, ok: x.ok === true, ...(typeof x.error === 'string' && x.error ? { error: x.error.slice(0, 200) } : {}), answers, marked: Number(x.marked) || 0, checkup: x.checkup === true, shifted: x.shifted === true, held: Number(x.held) || 0, ...(x.quiet === true ? { quiet: true as const } : {}), ...ids(x, 'steps'), ...ids(x, 'open'), ...ids(x, 'selves'), ...(typeof x.staged === 'string' ? { staged: x.staged.slice(0, 80) } : {}) }] : [];
+    return Number.isInteger(x.reply) ? [{ reply: Number(x.reply), at: Number(x.at) || 0, ok: x.ok === true,
+      ...(typeof x.road === 'string' && Object.hasOwn(ROAD_STATUS, x.road) ? { road: x.road as RoadStatus } : {}),
+      ...(typeof x.sentNotice === 'boolean' ? { sentNotice: x.sentNotice } : {}), ...(typeof x.error === 'string' && x.error ? { error: x.error.slice(0, 200) } : {}), answers, marked: Number(x.marked) || 0, checkup: x.checkup === true, shifted: x.shifted === true, held: Number(x.held) || 0, ...(x.quiet === true ? { quiet: true as const } : {}), ...ids(x, 'steps'), ...ids(x, 'open'), ...ids(x, 'selves'), ...(typeof x.staged === 'string' ? { staged: x.staged.slice(0, 80) } : {}) }] : [];
   });
 }
 /** Numbers only: what the decision model answered, never the questions' story text. */
@@ -1284,7 +1287,10 @@ export class NotebookController {
   async saveSettings(value: unknown) { const settings = validSettings(value); await this.api.userStorage.setJson('settings.json', settings, { userId: this.userId }); return settings; }
 
   // ----- The prompt -------------------------------------------------------------
-  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }, rejected = ''): Promise<string> {
+  // Ephemeral receipts for an offered encounter. A preview, unrelated branch or failed request
+  // must not be counted as evidence that the narrator received it.
+  private notices = new Map<string, { key: string; id: string; included: boolean }>();
+  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }, rejected = '', trackNotice = false): Promise<string> {
     return this.serial(chatId, async () => {
       const state = await this.load(chatId);
       if (!state?.enabled || !state.versions.length) return '';
@@ -1325,7 +1331,23 @@ export class NotebookController {
       }
       const facts = leaving || state.skipHours ? '' : sceneFacts(window, this.presentNow(live));
       const book = state.preferences.planner === 'sandbox' ? peopleAt(live.version.notebook, live.now) : live.version.notebook;
-      return buildNote({ holdFor, facts, ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? '' : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
+      const current = activeHappening(book);
+      const find = current?.trail[current.found ?? 0];
+      const pursuing = current && find && current.shownAt !== undefined &&
+        (current.status === 'following' || reply - current.shownAt < ROADSIDE.window) &&
+        action && last && !guided && !alternate && !push && !state.intimateNow && !this.reworking(state, live) &&
+        headsFor(last.content, current.returning && current.again ? current.again : current.notice, find);
+      const direction = pursuing
+        ? 'Respect the move. Only if they reach the place and pursue the lead, the next thing visible there is ' +
+          find + ' Leave their response to them. If they turn aside, let it go.'
+        : holdFor;
+      let included = false;
+      const note = buildNote({ holdFor: direction, onNotice: () => { included = true; }, facts, ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? '' : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
+      if (trackNotice && current?.status === 'out' && current.shownAt === undefined) {
+        if (this.notices.size >= 64) this.notices.delete(this.notices.keys().next().value!);
+        this.notices.set(chatId, { key: live.prints.slice(-2).join('/'), id: current.id, included });
+      }
+      return note;
     });
   }
   async macro(name: 'clock' | 'pace', chatId: string | undefined): Promise<string> {
@@ -1378,7 +1400,7 @@ export class NotebookController {
         }
       } catch (error) { push = undefined; void this.noteCodeword(context.chatId, `Not used: something went wrong (${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}).`); }
     } else if (typed && guided) void this.noteCodeword(context.chatId, 'Not used: a swipe with guidance is your say on the reply, so the word steps back.');
-    try { note = await this.noteFor(context.chatId, exclude, guided, push, rejected); } catch { return messages; }
+    try { note = await this.noteFor(context.chatId, exclude, guided, push, rejected, !context.isDryRun); } catch { return messages; }
     if (!note) return messages;
     note += await this.memoryNote(context.chatId, messages, exclude);
     // Keep a trailing assistant prefill last, so the note never breaks it.
@@ -1656,7 +1678,21 @@ export class NotebookController {
       const sandbox = live.state.preferences.planner === 'sandbox';
       const around = happeningsOn(live.state.preferences);
       const change = playerChange(said);
-      const pick = around && !change && live.state.pace !== 'quiet' && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox, live.replies.slice(0, 4).map(r => readable(r, 3000))) : null;
+      const receipt = this.notices.get(chatId);
+      this.notices.delete(chatId);
+      const sentNotice = receipt && receipt.key === live.prints.slice(-3, -1).join('/') &&
+        activeHappening(live.version.notebook)?.id === receipt.id ? receipt.included : undefined;
+      const place = live.values.location;
+      const tracker = live.state.recipe.fields.find(f => f.name === 'location');
+      const arrived = !!(change === 'leave' && place && live.version.location && place !== live.version.location &&
+        tracker && (tracker.source.kind === 'variable' || readField(tracker, reply.content, {}) === place));
+      const blocked: RoadStatus | undefined = live.state.pace === 'quiet' ? 'quiet' : live.state.intimateNow ? 'protected'
+        : this.reworking(live.state, live) ? 'updating' : change && !arrived ? 'moved' : undefined;
+      const location = place || (sandbox ? localNow(live.version.notebook, live.now, undefined, live.version.visit)?.place : undefined);
+      const selection = around && !blocked ? selectHappening(live.version.notebook, live.moment.reply ?? 0, this.random,
+        sandbox, live.replies.slice(0, 4).map(r => readable(r, 3000)), location) : undefined;
+      const pick = selection?.pick ?? null;
+      let road = around ? blocked ?? selection?.reason : undefined;
       const plan = quickQuestions(live.version.notebook, live.moment, `${said}\n${readable(reply.content, 8000)}\n${live.values.location ?? ''}`, light, { on: around, pick, sandbox, location: live.values.location });
       // One extra question only for the immediately preceding local cue.
       const pending = live.version.visit;
@@ -1703,7 +1739,15 @@ export class NotebookController {
         if (state.pushed && pushAnswer?.type === 'noul') state.pushed = { ...state.pushed, landed: pushAnswer.noul >= 0.7 };
         if (result && covers(live.prints, now.prints) && live.state.preferences.planner === state.preferences.planner) {
           const movedOn = !!change || !!(live.version.location && live.values.location && live.version.location !== live.values.location);
-          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random, movedOn);
+          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random, movedOn, sandbox);
+          if (outcome.passed) {
+            road = 'passed';
+            outcome.notebook = leaveBehind(outcome.notebook, outcome.passed, now.now, this.presentNow(now));
+          }
+          if (pick) {
+            const fit = result.answers.roadside_fits;
+            road = outcome.fits === pick.id ? 'busy' : fit?.type === 'noul' && fit.noul <= .3 ? 'mismatch' : 'unsure';
+          }
           const nbNow = outcome.notebook;
           // A delayed answer must never confirm a different place or a replacement cue.
           const sameCue = pending?.pending === now.version.visit?.pending && pending?.here === now.version.visit?.here &&
@@ -1719,7 +1763,13 @@ export class NotebookController {
             const scene = { pace: state.pace, held: [...state.held, ...outcome.held], blocked: outcome.blocked, open: outcome.open,
               present: presentPeople(nb, this.narrated(now), this.listed(now)).map(p => p.id) };
             const busy = sandbox ? visit?.focus !== 'free' || visit.cue !== undefined : light ? !!presetSide(nb, now.moment, scene) : outcome.open.length > 0 || leadComing(leadOf(nb, now.moment, scene));
-            if (still && quiet && loudOk && !busy && state.pace !== 'quiet') { outcome.notebook = offerHappening(nb, pick.id, now.moment.reply ?? 0); outcome.changed = true; }
+            if (visit?.cue !== undefined) road = 'local';
+            else if (visit && visit.focus !== 'free') road = 'protected';
+            if (still && quiet && loudOk && !busy && state.pace !== 'quiet' && live.prints.length === now.prints.length) {
+              outcome.notebook = offerHappening(nb, pick.id, now.moment.reply ?? 0);
+              outcome.changed = true;
+              road = 'offered';
+            }
           }
           if (outcome.changed) {
             state.versions.push({ ...(visit ? { visit } : {}), notebook: outcome.notebook, covered: live.prints, at: Date.now(), reason: 'Quick check', quick: true, ...(now.values.location ? { location: now.values.location } : {}) });
@@ -1761,7 +1811,8 @@ export class NotebookController {
             }
           }
         }
-        state.quickLog = [...state.quickLog, { ...quickRecord(live.moment.reply ?? 0, result, outcome, plan), ...(error ? { error } : {}), ...(quiet ? { quiet: true as const } : {}), ...(stagedKey ? { staged: stagedNow!.step } : {}) }].slice(-QUICK_LOG);
+        state.quickLog = [...state.quickLog, { ...quickRecord(live.moment.reply ?? 0, result, outcome, plan),
+          ...(road ? { road } : {}), ...(sentNotice !== undefined ? { sentNotice } : {}), ...(error ? { error } : {}), ...(quiet ? { quiet: true as const } : {}), ...(stagedKey ? { staged: stagedNow!.step } : {}) }].slice(-QUICK_LOG);
         // The main storyline's next step comes in with the next reply: write it up for the scene as it stands, in the
         // background, so the next note can lead with one concrete plan instead of "bring this in if it fits".
         if (outcome && !extra && storyMode(state.preferences) && !this.reworking(state, now)) {

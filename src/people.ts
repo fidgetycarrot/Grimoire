@@ -2,6 +2,7 @@ import type { Notebook, Person } from './notebook';
 
 const facets = ['boundary', 'debt', 'friction', 'trust', 'attraction', 'ties'] as const;
 export type Bonds = Partial<Record<typeof facets[number], string>>;
+export const MAX_OFFSCREEN = 3;
 export interface Next { doing: string; afterHours: number; since?: number }
 const clean = (s: unknown, max: number) => typeof s === 'string' ? s.replace(/<[^>]*>|\{\{[^}]*\}\}/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : '';
 const fields = (x: unknown): Record<string, unknown> => x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {};

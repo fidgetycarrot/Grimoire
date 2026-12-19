@@ -230,7 +230,25 @@ function describeDuration(hours) {
 }
 
 // src/types.ts
-var VERSION = "0.44.0";
+var VERSION = "0.45.0";
+var ROAD_STATUS = {
+  empty: "Nothing ready yet",
+  active: "An encounter is already in play",
+  gap: "Leaving space between encounters",
+  waiting: "Waiting for a suitable moment",
+  roll: "No encounter on this roll",
+  quiet: "Quiet pace",
+  protected: "Giving this scene room",
+  moved: "You changed direction",
+  updating: "Plans are being updated",
+  checking: "Selected one to check",
+  mismatch: "The selection didn’t fit here",
+  unsure: "The fit was uncertain",
+  busy: "It fit, but the scene was busy",
+  local: "A local detail came first",
+  offered: "It fit and was ready for the next reply",
+  passed: "You let it pass"
+};
 var CHAPTER_WORKING = "Starting a new chapter";
 var NO_MYSTERY = "Notebook ready, without the mystery";
 var CHAPTER_DONE = "New chapter ready";
@@ -1002,6 +1020,10 @@ function setup(ctx) {
       const outcome = [r.marked ? `marked ${r.marked}` : "", r.shifted ? "change of direction" : r.checkup ? "asked for a check-up" : "", r.held ? `held back ${r.held}` : "", r.quiet ? "intimate scene: nothing offered" : ""].filter(Boolean).join(" · ");
       item.append(el("p", "gm-small", `Reply ${r.reply} · ${ago(r.at)}${r.ok ? "" : ` · didn’t run${r.error ? `: ${r.error.replace(/\.$/, "")}` : ""}`}${outcome ? ` · ${outcome}` : ""}`));
       const parts = [];
+      if (r.sentNotice !== undefined)
+        parts.push(r.sentNotice ? "Encounter included in the narrator’s note" : "Encounter held out of the narrator’s note");
+      if (r.road && Object.hasOwn(ROAD_STATUS, r.road))
+        parts.push("Happenings · " + ROAD_STATUS[r.road]);
       const scene = r.answers.rhythm;
       if (scene && typeof scene === "object")
         parts.push(`Scene: ${RHYTHM_WORDS[scene.choice] ?? scene.choice} (${pct(scene.confidence)})`);

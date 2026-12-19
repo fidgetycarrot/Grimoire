@@ -89,3 +89,20 @@ export function sceneFacts(turns: Turn[], people: Person[]): string {
   while (selected.join('. ').length > 220) selected.pop();
   return selected.length ? 'Last seen, unless since changed: ' + selected.join('. ') + '.' : '';
 }
+
+/** A destination in a deliberate move, not a wish, an attempt, a refusal or a conversation.
+ * Match the destination as a phrase. Sharing a word like "pier" is not enough for "west pier". */
+export function headsFor(text: string, visible: string, next: string): boolean {
+  const story = splitOoc(text).story;
+  // A person can decline a ride and still visit the same destination independently.
+  if (/\b(?:no[ ,]+thanks|no thank you|i['’]ll pass|not interested|leave me alone|not today|turn down|pass on|on my own)\b/i.test(story)) return false;
+  const lines = actions(story);
+  const clean = (s: string) => s.toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const intent = lines.at(-1) ?? '';
+  if (lines.some(s => /\b(?:ignore|refuse|decline|avoid|skip|instead|without|unless|if|might|maybe|could|wish|imagine|think|don't|don’t|not)\b/i.test(s))) return false;
+  const travel = /^I (?:walk|drive|run|go|ride|head|return|step|wander|move|take off) (?:back )?(?:to|towards?|into|for|over to) (?:the |a |an )?([\p{L}\p{N} ’'-]+)$/iu.exec(intent);
+  if (!travel) return false;
+  const target = clean(travel[1].split(/\s+(?:to (?:see|look|check|find|meet)|and (?:wait|look|watch|listen))\b/i)[0]);
+  if (target.length < 3 || /^(?:here|there|home|him|her|them|it|somewhere|outside|another|my|our|his|their|your)\b/.test(target)) return false;
+  return [visible, next].some(s => (' ' + clean(s) + ' ').includes(' ' + target + ' '));
+}

@@ -117,6 +117,7 @@ export function seedPlan(notebook: Notebook, now: number | Moment): { plant: See
 
 export interface NoteInput {
   holdFor?: string;
+  onNotice?: () => void;
   facts?: string;
   sandbox?: boolean; visit?: Visit;
   /** An intimate scene, or the chat no longer allows new happenings. */
@@ -199,6 +200,7 @@ function lightNote(input: NoteInput): string {
   const hold = guided || input.intimate || input.scene || input.reworking;
   const pause = sandbox && (input.push || (resting && visit?.focus !== 'following'));
   const around = hold || pause ? [] : happeningLines(notebook, m.reply ?? 0, { sandbox, offer: (!sandbox || visit?.focus === 'free') && !input.push && !input.noNewHappening && input.pace !== 'quiet', mystery: notebook.mystery?.status === 'open' });
+  if (around.length) input.onNotice?.();
   // One move at most. A chosen trail or a deep look already gives this reply its job.
   const side = hold || input.push || around.length || (sandbox && (visit?.focus !== 'following' || !input.open?.length || input.pace === 'quiet')) ? undefined :
     presetSide(notebook, m, { pace: input.pace, open: input.open, blocked: input.blocked, present: present.map(p => p.id) });
@@ -406,6 +408,7 @@ export function buildNote(input: NoteInput): string {
   }
   // Something small going on nearby, or the trail of one the player is following. Never what is behind it.
   const around = quiet || (input.goon && input.scene) ? [] : happeningLines(notebook, m.reply ?? 0, { offer: !asked && !input.noNewHappening && pace !== 'quiet', mystery: notebook.mystery?.status === 'open' });
+  if (around.length) input.onNotice?.();
   for (const line of around) must(line);
   // Other open threads involving people in the scene, so they act with purpose.
   const shown = new Set(developments.map(d => d.thread.id));
