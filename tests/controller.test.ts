@@ -1111,6 +1111,26 @@ describe('pacing that stays on plan', () => {
   });
 });
 
+test('only a profile actually supplied for this person replaces the matching reminder', async () => {
+  const { c, h } = await ready();
+  const voice = sampleNotebook().people[0].voice;
+  h.add('user', 'I wait.');
+  const note = async (role: 'user' | 'system', content: string) => {
+    const sent: any = await c.intercept([{ role, content }, { role: 'user', content: 'I wait.' }], { chatId: 'chat-1', generationType: 'normal' });
+    expect(sent.messages[0].content).toBe(content);
+    return sent.messages.at(-1).content as string;
+  };
+  for (const planner of ['grimoire', 'preset', 'sandbox']) {
+    await c.setPlanner('chat-1', planner);
+    expect(await note('system', 'Mira. Voice: ' + voice)).not.toContain(voice);
+    expect(await note('system', 'Mira. Voice: ' + voice)).toContain('to keep the ferry running');
+    expect(await note('system', 'Mira.\n\nCole. Voice: ' + voice)).toContain(voice);
+    expect(await note('system', 'Miranda. Voice: ' + voice)).toContain(voice);
+    expect(await note('user', 'Mira. Voice: ' + voice)).toContain(voice);
+    expect(await note('system', 'Mira. Voice: ' + voice.slice(0, 56))).toContain(voice);
+  }
+});
+
 describe('intimate scenes', () => {
   const noul = (p: number) => ({ type: 'noul', noul: p });
   async function setup(intimate: () => number, settings: Record<string, unknown> = {}) {
@@ -1124,6 +1144,65 @@ describe('intimate scenes', () => {
     return { h, c };
   }
   const reply = async (h: any, c: any, n: number) => { h.add('user', `Move ${n}.`); h.add('assistant', `Reply ${n}.${tracker('Day 1, 18:01', 'The ferry')}`); await c.afterReply('chat-1', 'normal'); await c.waitForJobs(); };
+  for (const planner of ['grimoire', 'preset', 'sandbox']) for (const mode of ['allow', 'protect']) {
+    test(`${planner} / ${mode}: the new action wins, even before the next check`, async () => {
+      const { h, c } = await setup(() => .95, { intimate: mode });
+      if (planner !== 'grimoire') await c.setPlanner('chat-1', planner);
+      await c.setGoon('chat-1', true);
+      await reply(h, c, 1);
+      const calls = h.decisionCalls.length;
+      const turn = h.add('user', '“No, I’m done for tonight.”');
+      const note = async (content: string) => {
+        turn.content = content;
+        const out: any = await c.intercept([{ role: 'user', content }, { role: 'assistant', content: 'Prefill' }],
+          { chatId: 'chat-1', generationType: 'normal' });
+        expect(out.messages.at(-2).role).toBe('system');
+        return out.messages.at(-2).content as string;
+      };
+      const decline = await note(turn.content);
+      expect(decline).toContain('Drop the old offer');
+      expect(decline).toContain('OOC directions come first');
+      expect(decline).not.toMatch(/intimate scene|main event|What I bring in now/);
+      const coffee = await note('I start making coffee.');
+      expect(coffee).toContain('Follow the new activity');
+      expect(coffee).not.toContain('intimate scene');
+      const nearby = await note('I go to the bathroom to wash up.');
+      expect(nearby).toContain('Last seen in the previous room');
+      expect(nearby).toContain('Mira');
+      expect(nearby).toContain('plausible timing');
+      expect(nearby).not.toMatch(/People here|intimate scene|patching the chain/);
+      expect(await note('I drive home.')).not.toContain('Mira');
+      // An edit or retry must not turn a temporary hold into a cooldown.
+      const renewed = await note('I lean back in for another kiss.');
+      expect(renewed).not.toMatch(/Drop the old offer|Follow the new activity/);
+      if (planner !== 'preset') expect(renewed).toContain('intimate scene');
+      expect(h.decisionCalls).toHaveLength(calls);
+      // A different accepted reply cannot inherit the old classification.
+      h.messages.at(-2)!.content = 'Mira sorts the bills.' + tracker('Day 1, 18:01', 'The ferry');
+      expect(await note('I sit beside her.')).not.toContain('intimate scene');
+    });
+  }
+  test('a neutral turn after a protected scene and later initiative work with Goon off', async () => {
+    let on = .95;
+    const { h, c } = await setup(() => on);
+    await reply(h, c, 1);
+    h.add('user', 'I say, "No, I’m done for tonight."');
+    expect(await c.noteFor('chat-1')).not.toContain('intimate scene');
+    on = .05;
+    h.add('assistant', 'Mira sorts the bills.' + tracker('Day 1, 18:05', 'The ferry'));
+    await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+    h.add('user', 'I make coffee.');
+    expect(await c.noteFor('chat-1')).not.toMatch(/intimate scene|Follow the new activity/);
+    h.add('assistant', 'Mira puts the kettle away.' + tracker('Day 1, 18:10', 'The ferry'));
+    await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+    on = .95;
+    h.add('user', 'I lean in for a kiss.');
+    h.add('assistant', 'Mira leans in too.' + tracker('Day 1, 18:15', 'The ferry'));
+    await c.afterReply('chat-1', 'normal'); await c.waitForJobs();
+    h.add('user', 'I stay close.');
+    expect(await c.noteFor('chat-1')).toContain('an intimate scene is under way');
+    expect(h.decisionCalls).toHaveLength(4);
+  });
   test('keep the story out until they end, and their replies do not move storylines along', async () => {
     let on = 0.9;
     const { h, c } = await setup(() => on);
@@ -1524,7 +1603,7 @@ describe('someone slipping', () => {
     const checkups = m.calls.filter(x => x.task === 'grimoire-checkup-v1');
     // Low once (reply 2) is nothing; low at 4 and 5 calls one; 6 and 7 are still within the stretch.
     expect(checkups.map(x => x.input.reason)).toEqual(['Someone may be slipping: Mira']);
-    expect(checkups[0].messages[0].content).toContain('the quick check saw Mira come across as less than themselves');
+    expect(checkups[0].messages[0].content).toContain('Check possible drift in Mira over the last two replies');
   });
 });
 

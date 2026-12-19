@@ -191,7 +191,7 @@ describe('a planned step with no believable way in', () => {
     const nb = opened();
     const open = note(nb, 1);
     expect(open).toContain('(I bring it in now, in this reply or the next)');
-    expect(open).toContain('never through a locked door or into a private moment by force');
+    expect(open).toContain('never through a locked door without access. A private interruption needs a personal motive');
     const step = nb.threads.find(t => t.id === nb.arc.main)!.steps.find(s => s.status === 'waiting')!;
     const shut = note(nb, 1, { blocked: [step.id] });
     expect(shut).toContain('once it can believably reach the player: not in this scene as it stands. I do not force it in');

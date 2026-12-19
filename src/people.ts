@@ -11,7 +11,13 @@ const fields = (x: unknown): Record<string, unknown> => x && typeof x === 'objec
 export function personal(raw: Record<string, unknown>, old?: Person): Pick<Person, 'bonds' | 'next'> {
   const out: Pick<Person, 'bonds' | 'next'> = {};
   const bonds: Bonds = {}, patch = fields(raw.bonds);
-  for (const key of facets) {
+  // Keep recently changed facts first within the existing six keys. Preserve
+  // their order through validation and reload without timestamps or extra text.
+  const order = [...new Set([...Object.keys(old?.bonds ?? {}), ...Object.keys(patch)])]
+    .filter((k): k is keyof Bonds => facets.some(f => f === k));
+  const changed = (k: keyof Bonds) => typeof patch[k] === 'string' && clean(patch[k], 88) !== old?.bonds?.[k];
+  if (old) order.sort((a, b) => Number(changed(b)) - Number(changed(a)));
+  for (const key of order) {
     const value = clean(typeof patch[key] === 'string' ? patch[key] : old?.bonds?.[key], 88);
     if (value) bonds[key] = value;
   }
@@ -27,10 +33,11 @@ export function personal(raw: Record<string, unknown>, old?: Person): Pick<Perso
   return out;
 }
 
-/** Omit whole facts rather than truncating a negation. Prioritize limits and unfinished business. */
+/** Omit whole facts rather than truncating a negation. Always lead with limits, then the latest changes. */
 export function relationship(p: Person) {
   const lines: string[] = [];
-  for (const key of facets) {
+  const order = new Set<keyof Bonds>(['boundary', ...Object.keys(p.bonds ?? {}) as (keyof Bonds)[]]);
+  for (const key of order) {
     const value = p.bonds?.[key];
     if (!value) continue;
     const next = key + ' — ' + value;

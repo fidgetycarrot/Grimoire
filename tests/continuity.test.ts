@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { sampleNotebook } from './fixtures';
-import { sceneFacts, playerChange, repeated } from '../src/scene';
+import { sceneFacts, playerChange, ordinaryActivity, roomMove, repeated } from '../src/scene';
 import { peopleAt, relationship } from '../src/people';
 import { mergeRevision, stamp, validateNotebook, withoutTimes, type Notebook } from '../src/notebook';
 import { visitAfter, type Visit } from '../src/sandbox';
@@ -38,6 +38,36 @@ describe('the current scene', () => {
     for (const s of ['I think about leaving.', '“I drive away,” I joke.', 'If I leave the bar, I lose my seat.', 'I leave the lights on.', 'I walk to her.', 'I walk to the counter.', 'I leave the keys on the table.', 'I want to refuse.', 'I go to sleep.', 'I try to leave.', 'I wonder if I should head out.']) expect(playerChange(s)).toBeUndefined();
     for (const s of ['*I drive away.*', 'I head to Hillside.', 'I walk out of the bar.', 'I leave the shop.', 'I leave the bookshop.', 'I head out.']) expect(playerChange(s)).toBe('leave');
     for (const s of ['"No thanks."', 'I refuse.', 'I change the subject.', 'I turn down the offer.']) expect(playerChange(s)).toBe('decline');
+  });
+  test('separates direct refusals and routine actions from thoughts and quoted travel', () => {
+    for (const line of ['“No, I’m done for tonight.”', '"Stop."', 'Not tonight.', 'I want to stop.']) expect(playerChange(line)).toBe('decline');
+    for (const line of ['No worries.', 'I think about stopping.', 'I stop at the deli.', '(OOC: No, thanks.)', 'I walk to the kitchen table.']) expect(playerChange(line)).toBeUndefined();
+    expect(roomMove('*I head to the bathroom.*')).toBe(true);
+    expect(roomMove('I walk into the kitchen. I drive away.')).toBe(false);
+    expect(roomMove('“I head to the bathroom,” I joke.')).toBe(false);
+    expect(ordinaryActivity('I put my clothes back on.')).toBe(true);
+    expect(ordinaryActivity('I wish I could make breakfast.')).toBe(false);
+    expect(ordinaryActivity('“I make breakfast every day,” I say.')).toBe(false);
+  });
+  test('the same departure can carry different motives without placing anyone in the new room', () => {
+    const b = sampleNotebook();
+    for (const hint of ['Obsessively checks where her partner goes.', 'Values privacy and leaves others to it.']) {
+      b.people[0].hint = hint;
+      b.people[1].hint = 'Other room only.';
+      const note = buildNote({ notebook: b, clock: b.clock, pace: 'auto', now: 12, recent: '', holdFor: 'Follow the move first.', previousCast: ['mira'] });
+      expect(note).toContain(hint);
+      expect(note).not.toMatch(/People here|Other room only|patching the chain|Mira now/);
+    }
+  });
+  test('deduplicates repeated character descriptions without editing the notebook', () => {
+    const b = sampleNotebook(), p = b.people[0];
+    p.own = 'Keeps a brass key.';
+    p.sheet = p.depth = p.hint = 'Keeps a brass key';
+    for (const light of [true, false]) {
+      const note = buildNote({ notebook: b, clock: b.clock, pace: 'auto', now: 12, recent: 'Mira', light });
+      expect(note.match(/Keeps a brass key/g)).toHaveLength(1);
+    }
+    expect(p.hint).toBe('Keeps a brass key');
   });
   test('the selection can change devices even when a different tone was already picked', () => {
     const notice = 'A phone lights up on the bench.';
@@ -109,6 +139,22 @@ describe('people between visits', () => {
       const note = buildNote({ notebook: later, light, recent: 'Mira', now: 20, clock: b.clock, pace: 'auto' });
       expect(note).toContain('Trust shaken');
       expect(note).not.toContain('Owes the player');
+    }
+  });
+  test('a new reaction survives a crowded reminder, older facts stay on file and branches stay independent', () => {
+    const old = patch(start(), { bonds: { boundary: 'No calls at work. ' + 'x'.repeat(65), debt: 'd'.repeat(82), trust: 't'.repeat(82), friction: 'f'.repeat(82) } });
+    const after = patch(old, { bonds: { attraction: 'Still drawn to Cole after the argument.' } });
+    const saved = validateNotebook(JSON.parse(JSON.stringify(patch(after, { doing: 'Working.' }))));
+    const text = relationship(saved.people[0]);
+    expect(text.length).toBeLessThanOrEqual(225);
+    expect(text).toContain('No calls at work.');
+    expect(text).toContain('Still drawn to Cole after the argument.');
+    expect(saved.people[0].bonds?.trust).toHaveLength(82);
+    expect(relationship(old.people[0])).not.toContain('Still drawn');
+    for (const light of [true, false]) {
+      const show = (recent: string) => buildNote({ notebook: saved, clock: saved.clock, pace: 'auto', now: 22, recent, light });
+      expect(show('Mira')).toContain('Still drawn');
+      expect(show('Cole')).not.toContain('Still drawn');
     }
   });
   test('bad optional data is ignored locally and the active list is capped', () => {

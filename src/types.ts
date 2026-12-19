@@ -10,7 +10,7 @@ import type { Glance, SkipOffer } from './skip';
 import type { TomeView } from './tome';
 
 export const EXTENSION_ID = 'lumiverse_grimoire';
-export const VERSION = '0.45.0';
+export const VERSION = '0.46.0';
 export const MAX_VERSIONS = 16;
 
 /** One saved state of the notebook and the chat history it describes. */
@@ -77,6 +77,8 @@ export interface ChatState {
   intimate: string[];
   /** The latest reply is an intimate scene still going on. */
   intimateNow: boolean;
+  /** The reply that supplied the current scene cue, to reject stale swipes. */
+  intimateSource?: string;
   /** Talking to Grimoire: the recent conversation, newest last. */
   talk: TalkLine[];
   /** Standing wishes the player pinned. They steer every check-up and the narrator note. */

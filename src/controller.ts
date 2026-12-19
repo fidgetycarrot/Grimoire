@@ -1,6 +1,6 @@
 import { peopleAt } from './people';
 import { leaveBehind } from './detour';
-import { device, headsFor, playerChange, sceneFacts } from './scene';
+import { device, headsFor, ordinaryActivity, playerChange, roomMove, sceneFacts } from './scene';
 import { storyMode, lifeAt, localNow, localDetail, sandboxContext, visitAfter, type Visit } from './sandbox';
 import type { SpindleAPI, LlmMessageDTO, InterceptorContextDTO, InterceptorResultDTO } from 'lumiverse-spindle-types';
 import { absoluteHours, advanceClock, describeClock, describeDuration, durationHours, type StoryClock } from './clock';
@@ -272,7 +272,7 @@ export class NotebookController {
         skipHours: Number(saved.skipHours) > 0 ? Number(saved.skipHours) : 0, skipTurn: Number(saved.skipTurn) > 0 ? Number(saved.skipTurn) : 0, needsCheck: typeof saved.needsCheck === 'string' ? saved.needsCheck : '', queued: typeof saved.queued === 'string' ? saved.queued.slice(0, 200) : '', newFaceAt: Number.isInteger(saved.newFaceAt) ? saved.newFaceAt as number : 0, building: typeof saved.building === 'string' ? saved.building.slice(0, 80) : '', seen: Object.fromEntries(Object.entries(record(saved.seen)).filter(([k, v]) => typeof k === 'string' && Number.isInteger(v)).slice(0, 200)) as Record<string, number>, trackerTried: saved.trackerTried === true, skipDismissedAt: Number(saved.skipDismissedAt) > 0 ? Number(saved.skipDismissedAt) : 0,
         held: Array.isArray(saved.held) ? saved.held.filter((x): x is string => typeof x === 'string').slice(0, 12) : [], blocked: Array.isArray(saved.blocked) ? saved.blocked.filter((x): x is string => typeof x === 'string').slice(0, 6) : [], checkups: Number.isInteger(saved.checkups) ? saved.checkups as number : 0, ...(typeof saved.growing === 'string' && saved.growing ? { growing: saved.growing.slice(0, 41) } : {}), slipChecked: Object.fromEntries(Object.entries(record(saved.slipChecked)).filter(([, v]) => Number.isInteger(v)).slice(0, 100)) as Record<string, number>, codewords: Array.isArray(saved.codewords) ? (saved.codewords as Array<{ at: number; what: string }>).filter(x => x && typeof x.what === 'string').slice(-8) : [], ...(saved.pushed && typeof saved.pushed === 'object' && typeof (saved.pushed as { player?: unknown }).player === 'string' ? { pushed: saved.pushed as ChatState['pushed'] } : {}), ...(saved.staged && typeof saved.staged === 'object' && typeof (saved.staged as { step?: unknown }).step === 'string' && record((saved.staged as { look?: unknown }).look).move ? { staged: saved.staged as ChatState['staged'] } : {}), ...(saved.look && typeof saved.look === 'object' && typeof (saved.look as { key?: unknown }).key === 'string' ? { look: saved.look as ChatState['look'] } : {}), open: Array.isArray(saved.open) ? saved.open.filter((x): x is string => typeof x === 'string').slice(0, 6) : [], missed: Array.isArray(saved.missed) ? saved.missed.filter((x): x is string => typeof x === 'string').slice(0, 6) : [], traces: Array.isArray(saved.traces) ? (saved.traces as JobTrace[]).filter(t => t && typeof t === 'object' && Array.isArray(t.requests)).slice(-TRACES_KEPT) : [], resync: Number.isInteger(saved.resync) ? Number(saved.resync) : null,
         talk: talkLines(saved.talk), notes: playerNotes(saved.notes), quickLog: quickLog(saved.quickLog),
-        intimate: Array.isArray(saved.intimate) ? saved.intimate.filter((x): x is string => typeof x === 'string').slice(-300) : [], intimateNow: saved.intimateNow === true,
+        intimate: Array.isArray(saved.intimate) ? saved.intimate.filter((x): x is string => typeof x === 'string').slice(-300) : [], intimateNow: saved.intimateNow === true, intimateSource: typeof saved.intimateSource === 'string' ? saved.intimateSource : undefined,
         paceSignals: Array.isArray(saved.paceSignals) ? saved.paceSignals.filter((x): x is number => Number.isInteger(x)).slice(-12) : [], replan: saved.replan === true, replannedAt: Number(saved.replannedAt) || 0,
         quick: saved.quick && typeof saved.quick === 'object' ? { at: Number(record(saved.quick).at) || 0, ok: record(saved.quick).ok === true, error: String(record(saved.quick).error ?? '').slice(0, 200) } : null,
         // A job cannot survive a restart; its request may or may not have finished.
@@ -1290,7 +1290,7 @@ export class NotebookController {
   // Ephemeral receipts for an offered encounter. A preview, unrelated branch or failed request
   // must not be counted as evidence that the narrator received it.
   private notices = new Map<string, { key: string; id: string; included: boolean }>();
-  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }, rejected = '', trackNotice = false): Promise<string> {
+  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }, rejected = '', trackNotice = false, supplied?: string[]): Promise<string> {
     return this.serial(chatId, async () => {
       const state = await this.load(chatId);
       if (!state?.enabled || !state.versions.length) return '';
@@ -1300,22 +1300,34 @@ export class NotebookController {
       if (live.turns.at(-1)?.role === 'user' && live.turns.at(-1)?.ooc) return '';
       const last = live.turns.at(-1);
       const action = last?.role === 'user' ? playerChange(last.content) : undefined;
+      let previous = live.turns.length - 1;
+      while (previous >= 0 && (live.turns[previous].role !== 'assistant' || live.turns[previous].ooc)) previous--;
+      const source = live.prints[previous];
+      const active = state.intimateNow && !state.skipHours && !!source &&
+        (!state.intimateSource || state.intimateSource === source || state.intimate.includes(source));
+      const routine = active && last?.role === 'user' && ordinaryActivity(last.content);
+      const nearby = action === 'leave' && last && !guided && !state.skipHours && roomMove(last.content);
       const alternate = !guided && !!rejected && !push?.look;
       const kind = alternate && device(readable(rejected, 5000));
       const holdFor = guided ? '' : [
-        action === 'leave' ? 'Follow the move first. Leave the old room, its people and offers behind unless the chat brings them along.' :
-        action === 'decline' ? 'Honor the player’s change of focus. Let the old offer go.' : '',
+        action === 'leave' ? 'Follow the move first. Leave old offers behind. Anyone following, entering or already there needs an individual motive, access and plausible timing.' :
+        action === 'decline' ? 'Take the player’s words and change of focus seriously. Drop the old offer. How each person reacts depends on their character and history.' :
+        routine ? 'Follow the new activity. Carry forward only what changed between them.' : '',
         alternate ? 'Try a different response within this scene' + (kind ? ', avoiding ' + kind : '') + '. No forced interruption.' : '',
-        (alternate || action) && push ? 'Give one fresh opportunity that fits after their action. Stop before their decision.' : '',
+        (alternate || action || routine) && push ? 'Give one fresh opportunity that fits after their action. Stop before their decision.' : '',
       ].filter(Boolean).join(' ');
       const recent = live.turns.slice(-2).map(t => t.content).join('\n');
       const clockMayLag = (live.sources.day !== 'tracker' || live.sources.hour !== 'tracker') && this.repliesSince(live) > 0;
       const settings = await this.settings();
-      const intimate = state.intimateNow && settings.intimate === 'protect' && live.turns.at(-1)?.role === 'user';
-      const goon = !!state.preferences.goon, scene = goon && state.intimateNow && settings.intimate === 'allow';
+      // A prior classification never directs a new action. Re-evaluate from
+      // the accepted reply as usual, without mutating state during generation.
+      const continuing = active && !action && !routine && !guided;
+      const intimate = continuing && settings.intimate === 'protect' && last?.role === 'user';
+      const goon = !!state.preferences.goon, scene = goon && continuing && settings.intimate === 'allow';
       const reply = live.moment.reply ?? 0, ready = state.staged;
       const staged = ready && reply - ready.reply <= STAGE_FRESH && live.version.notebook.threads.some(t => t.status === 'open' && t.steps.some(s => s.id === ready.step && s.status === 'waiting')) ? { step: ready.step, look: ready.look } : undefined;
-      const away = awayPeople(live.version.notebook, state.seen, this.presentNow(live), live.moment).map(a => a.person);
+      const present = this.presentNow(live);
+      const away = awayPeople(live.version.notebook, state.seen, present, live.moment).map(a => a.person);
       const at = whereabouts(live.version.notebook.buildings ?? [], live.values.location, state.building);
       // Openings are judged by the quick check. Without a working one, steps come in on the clock as before.
       const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
@@ -1329,20 +1341,20 @@ export class NotebookController {
           if (readField(locationField, turn.content, {}) !== live.values.location) { window.splice(0, i + 1); break; }
         }
       }
-      const facts = leaving || state.skipHours ? '' : sceneFacts(window, this.presentNow(live));
+      const facts = leaving || routine || state.skipHours ? '' : sceneFacts(window, present);
       const book = state.preferences.planner === 'sandbox' ? peopleAt(live.version.notebook, live.now) : live.version.notebook;
       const current = activeHappening(book);
       const find = current?.trail[current.found ?? 0];
       const pursuing = current && find && current.shownAt !== undefined &&
         (current.status === 'following' || reply - current.shownAt < ROADSIDE.window) &&
-        action && last && !guided && !alternate && !push && !state.intimateNow && !this.reworking(state, live) &&
+        action === 'leave' && last && !guided && !alternate && !push && !active && !this.reworking(state, live) &&
         headsFor(last.content, current.returning && current.again ? current.again : current.notice, find);
       const direction = pursuing
         ? 'Respect the move. Only if they reach the place and pursue the lead, the next thing visible there is ' +
           find + ' Leave their response to them. If they turn aside, let it go.'
         : holdFor;
       let included = false;
-      const note = buildNote({ holdFor: direction, onNotice: () => { included = true; }, facts, ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? '' : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
+      const note = buildNote({ supplied, holdFor: direction, previousCast: nearby && !pursuing ? present.map(p => p.id) : undefined, onNotice: () => { included = true; }, facts, ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: active || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? '' : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
       if (trackNotice && current?.status === 'out' && current.shownAt === undefined) {
         if (this.notices.size >= 64) this.notices.delete(this.notices.keys().next().value!);
         this.notices.set(chatId, { key: live.prints.slice(-2).join('/'), id: current.id, included });
@@ -1400,7 +1412,10 @@ export class NotebookController {
         }
       } catch (error) { push = undefined; void this.noteCodeword(context.chatId, `Not used: something went wrong (${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}).`); }
     } else if (typed && guided) void this.noteCodeword(context.chatId, 'Not used: a swipe with guidance is your say on the reply, so the word steps back.');
-    try { note = await this.noteFor(context.chatId, exclude, guided, push, rejected, !context.isDryRun); } catch { return messages; }
+    try {
+      const supplied = messages.filter(m => m.role === 'system').flatMap(m => text(m).split(/\n\s*\n/)).filter(s => s.length >= 48);
+      note = await this.noteFor(context.chatId, exclude, guided, push, rejected, !context.isDryRun, supplied);
+    } catch { return messages; }
     if (!note) return messages;
     note += await this.memoryNote(context.chatId, messages, exclude);
     // Keep a trailing assistant prefill last, so the note never breaks it.
@@ -1785,6 +1800,7 @@ export class NotebookController {
           // When the player lets the story carry on through these scenes, they count like any other reply.
           const judged = live.prints.at(-1);
           state.intimateNow = outcome.intimate;
+          state.intimateSource = outcome.intimate ? judged : undefined;
           // In Goon Mode the scenes are the story: they always count.
           if (outcome.intimate && settings.intimate === 'protect' && !state.preferences.goon && judged && !state.intimate.includes(judged)) { state.intimate = [...state.intimate, judged].slice(-300); now = (await this.live(state, messages))!; }
           if (outcome.rushing && !outcome.intimate) this.paceSignal(state, now.moment, 1);

@@ -230,7 +230,7 @@ function describeDuration(hours) {
 }
 
 // src/types.ts
-var VERSION = "0.45.0";
+var VERSION = "0.46.0";
 var ROAD_STATUS = {
   empty: "Nothing ready yet",
   active: "An encounter is already in play",

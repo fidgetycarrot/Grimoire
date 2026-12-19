@@ -7,12 +7,36 @@ function actions(text: string) {
   return text.replace(/"[^"]*(?:"|$)|“[^”]*(?:”|$)|(?:^|\s)['‘][^'’]*(?:['’]|$)|\([^)]*\)|\[[^\]]*\]/g, ' ')
     .replace(/[*_]/g, '').split(/[.!?\n]+/).map(s => s.trim()).filter(Boolean);
 }
+// Direct speech or an unquoted decision. Never lift a hypothetical or an OOC
+// aside into the note. A move and a refusal can occur together.
+function declines(story: string) {
+  const speech = story.replace(/^\s*(?:\*?I (?:say|reply|tell (?:him|her|them))[,.:]?\*?\s*)?[*"“‘']*/i, '');
+  return /^(?:no[ ,]+thanks|no thank you|i['’]ll pass|not interested|leave me alone|not today|not tonight)\b/i.test(speech)
+    || /^(?:no[,.! ]+)?(?:stop|let['’]s stop|i (?:want|need) to stop|i(?:['’]m| am) done(?: for (?:tonight|today|now))?|that['’]s enough|no more|no)(?=\s*(?:$|[.!?"”’*]))/i.test(speech);
+}
+
+/** A nearby move can leave room for a reaction from the previous cast.
+ * This says nothing about where any particular NPC actually is. */
+const ROOM_MOVE = /^I (?:enter|(?:go|walk|step|head|move|run|wander) (?:back )?(?:to|into)) (?:the |a |my |our |her |his |their )?(?:bathroom|bedroom|kitchen|shower|hallway|hall|living room|next room|balcony|porch|restroom)(?=$|,| (?:to|and|for|with|alone)\b)/i;
+export function roomMove(text: string): boolean {
+  const moves = actions(splitOoc(text).story).filter(s => /^I (?:leave|drive|ride|go|walk|step|head|move|run|enter|exit|wander)\b/i.test(s));
+  return ROOM_MOVE.test(moves.at(-1) ?? '');
+}
+
+/** Only displace an old intimacy cue. Making coffee in an ordinary scene
+ * should have no effect on planned steps or optional encounters. */
+export function ordinaryActivity(text: string) {
+  return actions(splitOoc(text).story).some(s => /^I (?:start (?:making|brewing|cooking)|make|brew|cook) (?:a pot of |some |us )?(?:coffee|tea|breakfast|lunch|dinner)\b|^I (?:get dressed|put my clothes back on|wash up|go to sleep|fall asleep|take a shower|start getting ready for work)\b/i.test(s)
+    && !/\b(?:if|unless|might|maybe|would|could)\b/i.test(s));
+}
+
 export function playerChange(text: string): 'leave' | 'decline' | undefined {
   const story = splitOoc(text).story;
   const lines = actions(story);
   for (const line of lines) {
     const move = /^(?:then |instead,? )?I (.+)$/i.exec(line)?.[1];
     if (!move || /\b(?:if|unless|would|might|could|wonder|imagine|wish)\b/i.test(move)) continue;
+    if (ROOM_MOVE.test(line)) return 'leave';
     if (/^leave(?:$| (?:for |here\b|town\b|home\b))/i.test(move)) return 'leave';
     if (/^leave (?:the|this) [\w’' -]+$/i.test(move) &&
         !/\b(?:door|window|keys?|phone|lights?|tip|money|note|decision|choice|rest|alone|open|shut|behind|on|with|at|in|by|to)\b/i.test(move)) return 'leave';
@@ -22,7 +46,7 @@ export function playerChange(text: string): 'leave' | 'decline' | undefined {
         !/\b(?:door|window|table|bar counter|counter|chair|sofa|couch|bed|fridge|sink|shelf|desk|register|car)\b/i.test(move)) return 'leave';
   }
   if (lines.some(s => /^I (?:decline|refuse|pass on|ignore|turn down|change the subject|go back to|return to|focus (?:instead )?on|get back to|carry on with)\b/i.test(s))
-    || /^\s*[*"“]*(?:no[ ,]+thanks|no thank you|i['’]ll pass|not interested|leave me alone|not today)\b/i.test(story)) return 'decline';
+    || declines(story)) return 'decline';
 }
 
 const patterns: [string, RegExp][] = [
@@ -95,7 +119,7 @@ export function sceneFacts(turns: Turn[], people: Person[]): string {
 export function headsFor(text: string, visible: string, next: string): boolean {
   const story = splitOoc(text).story;
   // A person can decline a ride and still visit the same destination independently.
-  if (/\b(?:no[ ,]+thanks|no thank you|i['’]ll pass|not interested|leave me alone|not today|turn down|pass on|on my own)\b/i.test(story)) return false;
+  if (declines(story) || /\b(?:no[ ,]+thanks|no thank you|i['’]ll pass|not interested|leave me alone|not today|turn down|pass on|on my own)\b/i.test(story)) return false;
   const lines = actions(story);
   const clean = (s: string) => s.toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const intent = lines.at(-1) ?? '';

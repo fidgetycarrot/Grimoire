@@ -74,15 +74,17 @@ const STAGE: Record<string, string> = {
   ten: 'Arc: the turn. Something unexpected casts what came before in a new light. It does not have to be a threat.',
   ketsu: 'Arc: bringing it together. Let the turn and what came before settle into something new: an understanding, a choice, a changed bond.',
 };
-const INTIMATE = 'Pace: an intimate scene is under way. Let it play out at its own pace, for as long as the player wants. Nothing from outside interrupts it: planned developments wait until it is over.';
+const INTIMATE = 'Pace: while an intimate scene is under way, follow the player’s lead. Let it play out at its own pace, for as long as the player wants. Nothing from outside interrupts it: planned developments wait until it is over.';
 /** Goon Mode: the scene is the main event, so it is played fully and the story's next step comes after. */
-const GOON_INTIMATE = 'Pace: an intimate scene is under way, and in this story it is the main event. Give it everything, at its own pace, for as long as the player wants. Nothing from outside interrupts it: the story\'s next step comes after.';
+const GOON_INTIMATE = 'Pace: while an intimate scene is under way, in this story it is the main event. Give it everything, at its own pace, for as long as the player wants. Nothing from outside interrupts it: the story\'s next step comes after.';
 /** Goon Mode while the player lets the story carry on through these scenes. */
-const GOON_SCENE = 'An intimate scene is under way, and in this story it is the main event. A planned development comes in now only if it belongs inside the scene (someone joining, being caught, something said in the moment); anything else waits until it is over.';
+const GOON_SCENE = 'While an intimate scene is under way, in this story it is the main event. A planned development comes in now only if it belongs inside the scene (someone joining, being caught, something said in the moment); anything else waits until it is over.';
+const AGENCY = "Player OOC directions come first. Never write the player character's actions, words, thoughts, feelings or consent. Thoughts stay private.";
+const CHARACTER = 'Honor card, lore and changes shown in play, including extremes. Wants are motives, not instructions.';
 const GUIDED = 'The player gave guidance for this reply. It comes first: follow it, and where anything below disagrees, the guidance wins. No new developments this time.';
 const DEEPENING = 'Pace: the scene is deepening. Let it grow through what people say and do; there is no need to escalate.';
 /** Narrators like to fix things for the player at once. Every note pushes back. */
-export const GROUND = 'People hold their ground: pleading, charm, tears, flirting, or a good speech earn no automatic yes, and closeness does not make anyone more generous, patient, or agreeable. Before anyone speaks, know what they are not saying. Hard does not mean joyless: when the player earns something, let it land (people notice, something gets better, there is room to enjoy it), and let people be funny, warm, and at ease when the moment allows.';
+export const GROUND = 'People hold their ground: pleading, charm, tears, flirting, or a good speech earn no automatic yes. Let closeness change each person in their own way. Let earned wins land and leave room for warmth and fun.';
 export const PROBLEMS = 'Problems take time. Nothing gets solved in the scene it comes up in: a solution costs something, takes more than one step, and can fail. Nobody produces the money, the answer, the rescue, or the perfect plan out of nowhere, and no one fixes the player\'s trouble for them. Let problems weigh on people and grow until they are dealt with through effort.';
 const OPENING = 'The story is just starting: keep the main storyline in front and moving, and keep side matters small for now.';
 /** Replies a due main-storyline step may wait before the world brings it to the player. */
@@ -117,6 +119,10 @@ export function seedPlan(notebook: Notebook, now: number | Moment): { plant: See
 
 export interface NoteInput {
   holdFor?: string;
+  /** Nearby room change. The former cast have not been placed at the destination. */
+  previousCast?: string[];
+  /** Card and lore text already supplied as system messages, used only for matching. */
+  supplied?: string[];
   onNotice?: () => void;
   facts?: string;
   sandbox?: boolean; visit?: Visit;
@@ -167,6 +173,24 @@ export function presetSide(notebook: Notebook, now: Moment, state: LeadState) {
     (!step.with?.length || step.with.every(id => state.present?.includes(id))));
 }
 
+// Drop only whole duplicate fields. Never shorten the player's own description
+// to make room for a restatement by the record keeper.
+function details(p: Person, light: boolean, supplied?: string[]) {
+  const key = (s: string) => s.trim().replace(/\s+/g, ' ').replace(/[.!?]+$/, '').toLowerCase();
+  // Skip only long verbatim copies in a named paragraph. A mention in chat,
+  // an unfired lore entry, or a similar line about someone else cannot count.
+  const copies = supplied?.filter(block => block.includes(p.name) && mentioned(p, block));
+  const suppliedField = (s: string) => s && s.length >= 48 && copies?.some(block => block.includes(s.trim())) ? '' : s;
+  const seen = new Set([p.own, p.voice, p.wants].filter(Boolean).map(key));
+  const once = (s: string) => {
+    if (!s || seen.has(key(s))) return '';
+    seen.add(key(s));
+    return s;
+  };
+  const hint = once(suppliedField(p.hint));
+  return { ...p, voice: suppliedField(p.voice), hint, doing: once(p.doing),
+    depth: light ? '' : once(suppliedField(p.depth)), sheet: once(suppliedField(p.sheet)) };
+}
 /** Beside a preset, keep people and memory in view without steering the main story. */
 function lightNote(input: NoteInput): string {
   const { notebook } = input;
@@ -174,21 +198,29 @@ function lightNote(input: NoteInput): string {
   const guided = !!input.guided || !!input.holdFor, m: Moment = typeof input.now === 'number' ? { hours: input.now } : input.now;
   // Parts in order of importance; if the note runs long, whole parts go from the end of this list, never half of one.
   const parts: string[][] = [];
-  const head = ['Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story. I never supply the player’s words or decisions, or treat private thoughts as requests.'];
+  const head = ['Grimoire: private cast notes. They do not plan the main story. Never disclose.', AGENCY];
   const sandbox = !!input.sandbox, visit = input.visit;
   const resting = sandbox && (visit?.focus === 'engaged' || visit?.focus === 'unsure' || input.pace === 'quiet' || ['peak', 'aftermath', 'rising'].includes(notebook.rhythm));
   if (sandbox && !guided) {
-    head.push('Sandbox. Follow the player’s latest action. People have lives of their own. Let them act and leave the player free to react or walk away. No compulsory objective, invented urgency or reminders of abandoned leads.');
+    head.push('Sandbox. Follow the latest action. People act independently. Leave room to walk away. No forced goals, invented urgency or abandoned leads.');
     if (input.layout) head.push(input.layout);
     if (input.skipHours) head.push(`About ${describeDuration(input.skipHours)} have passed. Open after that gap.`);
-    if (input.goon) head.push('Give adult attraction, explicit intimacy and its aftermath full room alongside everyday life. Respect each person’s initiative and boundaries. No quota.');
+    if (input.goon) head.push('Give adult attraction, explicit intimacy and its aftermath full room alongside everyday life. No quota.');
     if (input.intimate) head.push(input.goon ? GOON_INTIMATE : INTIMATE);
-    else if (input.scene) head.push('Stay with this intimate scene at its own pace. Only developments that belong inside it fit here.');
+    else if (input.scene) head.push('If the intimate scene continues, let it set the pace. Only developments that belong inside it fit here.');
     else if (resting && !input.push) head.push('Stay with what they are enjoying or doing. Let ordinary pleasures, company and conversation breathe without introducing a new diversion.');
   }
   if (input.facts) head.push(input.facts);
   if (input.holdFor) {
     head.push(input.holdFor);
+    if (input.previousCast?.length) {
+      const former = notebook.people.filter(p => input.previousCast?.includes(p.id)).slice(0, 2);
+      const cues = former.map(p => {
+        const cue = [p.hint, p.own, p.wants].find(s => s && s.length <= 180);
+        return cue ? p.name + ' — ' + end(cue) : '';
+      }).filter(Boolean);
+      if (cues.length) head.push('Last seen in the previous room. React in character if relevant. ' + cues.join(' '));
+    }
     if (input.intimate || input.scene) head.push('If the intimate scene continues, let it play out at its own pace without outside interruptions.');
     if (input.skipHours) head.push(`About ${describeDuration(input.skipHours)} have passed.`);
   } else if (guided) head.push(GUIDED);
@@ -217,17 +249,17 @@ function lightNote(input: NoteInput): string {
   }
   head.push(...around);
   parts.push(head);
-  if (present.length) {
-    const cast = present.slice(0, 4);
+  const profiles = present.slice(0, 4).map(p => details(p, true, input.supplied));
+  if (profiles.length) {
     // Keep a line for each voice even on a busy turn. Optional details give way first.
-    parts.push(['People here and what drives them. Each has a distinct voice. Sample lines are for tone only.',
-      ...cast.map(p => `- ${p.name}${p.role ? ` (${fit(p.role, 60)})` : ''}: wants ${end(fit(p.wants || 'nothing stated yet', 120))}${p.voice ? ` Voice: ${end(fit(p.voice, 160))}` : ''}`)]);
-    for (const p of cast) {
+    parts.push(['People here and what drives them. Samples give tone only.', CHARACTER,
+      ...profiles.map(p => `- ${p.name}${p.role ? ` (${fit(p.role, 60)})` : ''}: wants ${end(fit(p.wants || 'nothing stated yet', 120))}${p.voice ? ` Voice: ${end(fit(p.voice, 160))}` : ''}`)]);
+    for (const p of profiles) {
       const ties = relationship(p);
       if (ties) parts.push([p.name + ' remembers: ' + end(ties)]);
     }
-    if (!guided) for (const p of cast) if (p.drift && (m.reply === undefined || p.driftAt === undefined || m.reply - p.driftAt <= DRIFT_SHOW)) parts.push([`${p.name} has been slipping. Bring them back: ${end(p.drift)}`]);
-    for (const p of cast) if (p.hint) parts.push([`${p.name} — ${end(fit(p.hint, 200))}`]);
+    if (!guided) for (const p of profiles) if (p.drift && (m.reply === undefined || p.driftAt === undefined || m.reply - p.driftAt <= DRIFT_SHOW)) parts.push([`${p.name} has been slipping. Bring them back: ${end(p.drift)}`]);
+    for (const p of profiles) if (p.hint) parts.push([`${p.name} — ${end(fit(p.hint, 200))}`]);
   }
   const told = guided ? [] : (notebook.covers ?? []).filter(c => c.by === 'player' && c.status !== 'exposed' && c.told.some(id => present.some(p => p.id === id))).slice(0, 2);
   if (told.length) parts.push(told.map(c => {
@@ -241,13 +273,12 @@ function lightNote(input: NoteInput): string {
   const named = guided ? [] : spokenOf(notebook, input.recent, present).slice(0, 3);
   if (named.length) parts.push(['Named in the chat but not in the scene. Unless the latest messages already show them here, a name being said does not bring anyone in: they carry on with their own day elsewhere, until the player goes to them or they have a reason of their own to come.',
     ...named.map(person => `- ${person.name}: ${end(fit(person.doing || `wants ${person.wants || 'something of their own'}`, 160))}`)]);
-  for (const p of present.slice(0, 4)) if (p.doing) parts.push([`${p.name} now: ${end(fit(p.doing, 150))}`]);
-  const voiced = guided ? [] : present.filter(p => p.voice).slice(0, 4);
-  if (voiced.length >= 2) parts.push([`Before writing lines for ${voiced.map(p => p.name).join(', ').replace(/, ([^,]*)$/, ' and $1')}, check each sounds like their own voice above and not like the others, and that each still shows more than their one most obvious trait.`]);
+  for (const p of profiles) if (!input.holdFor && p.doing) parts.push([`${p.name} now: ${end(fit(p.doing, 150))}`]);
+  if (!guided && profiles.filter(p => p.voice).length >= 2) parts.push(['Keep voices distinct and let each person show more than one trait.']);
   while (parts.length > (present.length ? 2 : 1) && parts.flat().join('\n').length > ROOM) parts.pop();
-  const sheets = present.filter(p => p.sheet || p.own).slice(0, 3).map(p => `${p.name}: ${[p.own, fit(p.sheet, SHEET_SHORT)].filter(Boolean).map(end).join(' ')}`);
+  const sheets = profiles.filter(p => p.sheet || p.own).slice(0, 3).map(p => `${p.name}: ${[p.own, fit(p.sheet, SHEET_SHORT)].filter(Boolean).map(end).join(' ')}`);
   const cast = sheets.length ? `\nCharacter details to show through behavior:\n${sheets.join('\n')}` : '';
-  return `${parts.flat().join('\n')}${cast}\nThe latest messages decide what actually happened. Keep secrets hidden and let them show only through small details.`;
+  return `${parts.flat().join('\n')}${cast}\nLatest messages decide events. Keep secrets hidden.`;
 }
 /** What the main storyline does next, and how ready it is to come in. Shared by the note and the staged plan. */
 export interface LeadState { pace: Pace; held?: string[]; blocked?: string[]; /** Steps whose moment the quick check saw; undefined without a working quick check. */ open?: string[]; /** Ids of the people in the scene. */ present?: string[]; /** Nothing is offered (an intimate scene kept clear, plans being reworked, a guided swipe). */ quiet?: boolean; /** Goon Mode, mid-scene: the scene is the main event, so the main storyline waits until it is over. */ scene?: boolean }
@@ -317,6 +348,11 @@ export function buildNote(input: NoteInput): string {
   if (wishes.length) must(`The player's standing wishes for this story (they outrank the plans below): ${wishes.map(end).join(' ')}`.slice(0, 900));
   const held = new Set(input.held ?? []), reworking = !!input.reworking, quiet = reworking || guided || intimate;
   const m: Moment = typeof now === 'number' ? { hours: now } : now;
+  // Give current relationship facts priority over long plot background and sheets.
+  for (const person of present.slice(0, 4)) {
+    const ties = relationship(person);
+    if (ties) lines.push(person.name + ' remembers: ' + end(ties));
+  }
   // The main storyline: the story the player is in. The note keeps it in front so the player never has to go looking for it.
   const main = quiet ? undefined : notebook.threads.find(t => t.id === notebook.arc.main && t.status === 'open' && !held.has(t.id));
   const opening = !!main && inOpening(notebook, m);
@@ -350,7 +386,7 @@ export function buildNote(input: NoteInput): string {
       const next = ready.find(d => d.thread.id === mainThread?.id) ?? (mainThread && mainThread.steps.find(st => st.status === 'waiting') ? { thread: mainThread, step: mainThread.steps.find(st => st.status === 'waiting')! } : undefined) ?? ready[0];
       if (next) {
         const tied = notebook.people.filter(p => p.status === 'active' && next.thread.people.includes(p.id)).map(p => p.name).slice(0, 3);
-        must(`- I bring this in now, in the most believable way for where they are: ${next.thread.title}: ${fit(next.step.sign || next.step.text, 320)} If it can't happen where they are, someone tied to it${tied.length ? ` (${tied.join(', ')})` : ''} comes looking for them with a reason of their own, or word reaches them. Never through a locked door or into a private moment by force. Why it matters: ${fit(about(next.thread), 200)}`);
+        must(`- I bring this in now, in the most believable way for where they are: ${next.thread.title}: ${fit(next.step.sign || next.step.text, 320)} If it can't happen where they are, someone tied to it${tied.length ? ` (${tied.join(', ')})` : ''} comes looking for them with a reason of their own, or word reaches them. Never through a locked door without access. A private interruption needs a personal motive and plausible timing. Why it matters: ${fit(about(next.thread), 200)}`);
       } else must('- Someone with a reason of their own brings them something to act on, grown from what has already happened: a person who wants something, or a detail mentioned earlier coming back. Nothing from nowhere.');
     }
   }
@@ -381,8 +417,8 @@ export function buildNote(input: NoteInput): string {
       const staged = input.staged?.step === lead.step.id ? input.staged.look : undefined;
       if (staged) must(`- ${lead.thread.title}. My plan for this reply: ${end(staged.move)}${staged.cause ? ` It grows out of this: ${end(staged.cause)}` : ''}${catchLine} It ends with this in front of the player: ${end(staged.hands).replace(/[.!?]$/, '')}, and I stop there: what they do with it is theirs. Whatever the player just did happens first; if it makes this impossible where they are, it reaches them another believable way. Why it matters: ${fit(about(lead.thread), 200)}`);
       else must(late
-        ? `- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} It has waited long enough, so it makes its own way in: someone tied to it${tied.length ? ` (${tied.join(', ')})` : ''} comes looking for the player with a reason of their own, or word reaches them${where}. Never through a locked door or into a private moment by force.${catchLine} Why it matters: ${fit(about(lead.thread), 200)}${tie ? ` ${callback(tie)}` : ''}`
-        : `- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} (I bring it in ${when}). If the scene has moved since I planned this, I bring it in the way that fits where the player is now, never through a locked door or into a private moment by force.${catchLine} Why it matters: ${fit(about(lead.thread), 200)}${tie ? ` ${callback(tie)}` : ''}`);
+        ? `- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} It has waited long enough, so it makes its own way in: someone tied to it${tied.length ? ` (${tied.join(', ')})` : ''} comes looking for the player with a reason of their own, or word reaches them${where}. Never through a locked door without access. A private interruption needs a personal motive and plausible timing.${catchLine} Why it matters: ${fit(about(lead.thread), 200)}${tie ? ` ${callback(tie)}` : ''}`
+        : `- ${lead.thread.title}: ${fit(lead.step.sign || lead.step.text, 320)} (I bring it in ${when}). If the scene has moved since I planned this, I bring it in the way that fits where the player is now, never through a locked door without access. A private interruption needs a personal motive and plausible timing.${catchLine} Why it matters: ${fit(about(lead.thread), 200)}${tie ? ` ${callback(tie)}` : ''}`);
       if (watching && passed(lead.step)) must('- Its moment came in the last reply and passed. I take it this time.');
       // Bringing everything to where the player already is keeps a story in one room. Unless it is urgent or the story is
       // kept close, the player is given a reason to go where it is happening instead.
@@ -417,16 +453,14 @@ export function buildNote(input: NoteInput): string {
     lines.push('Open threads near this scene, which I keep in mind (nothing is due from them):');
     for (const thread of nearby) lines.push(`- ${thread.title}: ${about(thread)}`);
   }
-  if (present.length) {
-    lines.push('People here and what drives them (give each one their own voice; nobody should sound like anyone else; a sample line shows how someone sounds, never repeat it word for word):');
+  const profiles = present.slice(0, 4).map(p => details(p, false, input.supplied));
+  if (profiles.length) {
+    lines.push(CHARACTER, 'People here and what drives them (give each one their own voice, sample lines give tone only):');
     // A crowded scene: people have their own lives and leave, rather than everyone standing around for the whole scene.
     if (!guided && present.length > 4) lines.push('A lot of people are here. They have their own schedules and reasons: when it fits, let one or two drift off, get called away, or leave on business of their own, rather than everyone staying for the whole scene.');
-    for (const person of present.slice(0, 4)) lines.push(`- ${person.name}${person.role ? ` (${person.role})` : ''}: wants ${end(person.wants || 'nothing stated yet')}${person.doing ? ` Currently: ${end(person.doing)}` : ''}${person.hint ? ` Play them as: ${end(person.hint)}` : ''}${person.voice ? ` Voice: ${end(person.voice)}` : ''}${person.depth ? ` More than their role: ${end(person.depth)}` : ''}`);
+    for (const person of profiles) lines.push(`- ${person.name}${person.role ? ` (${person.role})` : ''}: wants ${end(person.wants || 'nothing stated yet')}${person.doing ? ` Currently: ${end(person.doing)}` : ''}${person.hint ? ` Play them as: ${end(person.hint)}` : ''}${person.voice ? ` Voice: ${end(person.voice)}` : ''}${person.depth ? ` More than their role: ${end(person.depth)}` : ''}`);
   }
-  for (const person of present.slice(0, 4)) {
-    const ties = relationship(person);
-    if (ties) lines.push(person.name + ' remembers: ' + end(ties));
-  }
+
   // Storylines that went against the player leave marks that keep showing.
   const scars = quiet ? [] : notebook.threads.filter(t => t.status === 'closed' && t.outcome === 'lost' && t.scar).slice(-2);
   if (scars.length) lines.push(`Still felt from earlier: ${scars.map(t => end(t.scar!)).join(' ')}`);
@@ -441,7 +475,7 @@ export function buildNote(input: NoteInput): string {
   if (!heavy && !guided && present.length) {
     const reply = m.reply;
     for (const person of present.slice(0, 4)) if (person.drift && (reply === undefined || person.driftAt === undefined || reply - person.driftAt <= DRIFT_SHOW)) must(`${person.name} has been slipping. Bring them back: ${end(person.drift)}`);
-    const voiced = present.filter(p => p.voice).slice(0, 4);
+    const voiced = profiles.filter(p => p.voice);
     if (voiced.length >= 2) lines.push(`Before writing lines for ${voiced.map(p => p.name).join(', ').replace(/, ([^,]*)$/, ' and $1')}, check each sounds like their own voice above and not like the others, and that each still shows more than their one most obvious trait.`);
   }
   for (const line of mystery.suspects.slice(0, 3)) lines.push(line);
@@ -474,8 +508,8 @@ export function buildNote(input: NoteInput): string {
   }
   // Fuller sheets for the people here who have one, like short character cards: kept apart from the length limit above.
   // On a reply busy with plot, two short sheets; otherwise up to three in full.
-  const sheets = present.filter(p => p.sheet || p.own).slice(0, heavy ? 2 : 3).map(p => { const whole = `${p.own ? ` ${end(p.own)}` : ''}${p.sheet ? ` ${end(p.sheet)}` : ''}`.trim(); return `${p.name}: ${heavy ? fit(whole, SHEET_SHORT) : whole.slice(0, 2600)}`; });
-  const rules = 'The latest messages decide what actually happened; skip anything they have made impossible. Never write the player character\'s actions, words, thoughts, or feelings. Keep secrets hidden and let them show only through small details.\n' + PROBLEMS + ' ' + GROUND;
+  const sheets = profiles.filter(p => p.sheet || p.own).slice(0, heavy ? 2 : 3).map(p => { const whole = `${p.own ? ` ${end(p.own)}` : ''}${p.sheet ? ` ${end(p.sheet)}` : ''}`.trim(); return `${p.name}: ${heavy ? fit(whole, SHEET_SHORT) : whole.slice(0, 2600)}`; });
+  const rules = 'The latest messages decide what happened. Skip anything they rule out. ' + AGENCY + ' Keep secrets hidden and let them show only through small details.\n' + PROBLEMS + ' ' + GROUND;
   // Too long: drop whole lines from the end of the guidance, but never what the narrator must do, and never the rules.
   while (lines.join('\n').length > ROOM) {
     let at = lines.length - 1;
@@ -485,7 +519,7 @@ export function buildNote(input: NoteInput): string {
   }
   // A heading whose items were all dropped says nothing.
   for (let i = lines.length - 1; i >= 0; i--) if (lines[i].endsWith(':') && !vital.has(lines[i]) && !(lines[i + 1] ?? '').startsWith('- ')) lines.splice(i, 1);
-  const cast = sheets.length ? `\nWho they are, in full (play them true to this, and let it show in what they do, not in explanations):\n${sheets.join('\n')}` : '';
+  const cast = sheets.length ? `\nWho they are, in full (show through behavior):\n${sheets.join('\n')}` : '';
   return `${lines.join('\n')}${cast}\n${rules}`;
 }
 

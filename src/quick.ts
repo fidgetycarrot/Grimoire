@@ -72,9 +72,9 @@ function stepQuestions(steps: ReturnType<typeof dueThreads>, questions: QuickPla
     // Whether it could arrive at all, as things stand. A step planned before the scene moved may no longer have a way in.
     // Is this its moment? A step with an opening waits for that moment; one without asks whether it could reach them at all.
     questions[`reach_${i + 1}`] = step.opening
-      ? { type: 'noul', instructions: `Where the player is now and what is going on there, is this the moment this event needs, so it could happen in the next reply without forcing it? It needs: ${step.opening} It is not the moment if that would mean someone getting through a locked or barred door, walking in on a private moment no one would interrupt, or something turning up where it could not be. Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
+      ? { type: 'noul', instructions: `Where the player is now and what is going on there, is this the moment this event needs, so it could happen in the next reply without forcing it? It needs: ${step.opening} Respect a locked or barred door. A private interruption needs a personal motive, access and plausible timing. Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
         criteria: { true: 'Yes, the scene gives it that moment now.', false: 'No, the scene does not give it that moment yet.' } }
-      : { type: 'noul', instructions: `Where the player is now and what is going on there, could this reach them in the next reply in a believable way? It could not if that would mean someone getting through a locked or barred door, walking in on a private moment no one would interrupt, or something turning up where it could not be. A message, a knock, or word arriving can still be believable. Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
+      : { type: 'noul', instructions: `Where the player is now and what is going on there, could this reach them in the next reply in a believable way? Respect a locked or barred door. A private interruption needs a personal motive, access and plausible timing. Event: ${step.text}${step.sign ? ` Sign: ${step.sign}` : ''}`,
         criteria: { true: 'Yes, it could believably reach them now, in some form.', false: 'No, not in the scene as it stands; it would have to wait for the scene to change.' } };
     marks[`reach_${i + 1}`] = { kind: 'reach', thread: thread.id, step: step.id };
   });
@@ -137,7 +137,7 @@ function fullQuestions(notebook: Notebook, now: number | Moment, scene: string):
     criteria: { true: 'Yes, the story has changed direction and the notes need reworking.', false: 'No, the story is still on the same ground, even if something new happened.' } };
   questions.rushing = { type: 'noul', instructions: 'Did the latest reply rush the story: wrap up a problem, jump ahead, or move straight to the next big thing faster than the scene allowed, instead of letting it play out?',
     criteria: { true: 'Yes, it hurried past things that needed room.', false: 'No, it took the time the scene needed, even if a lot happened.' } };
-  questions.intimate = { type: 'noul', instructions: 'Is the latest reply an intimate or sexual scene that is still going on at the end of the reply?',
+  questions.intimate = { type: 'noul', instructions: 'At the end of the latest reply, is intimacy still actively unfolding? Warmth, attraction or a routine afterward alone do not count.',
     criteria: { true: 'Yes, an intimate or sexual scene is under way and has not ended.', false: 'No, or it has ended.' } };
   // Narrators like to fix the player's trouble at once. A new problem, or one solved too easily, gets a check-up to make it a storyline.
   questions.new_problem = { type: 'noul', instructions: 'Did the player\'s message or the latest reply bring up a new problem for the player character (a debt, a threat, a loss, someone against them, something at risk) that the open storylines do not already cover?',
@@ -161,20 +161,20 @@ const flagged = (notebook: Notebook, now: number | Moment) => {
   return (p: Notebook['people'][number]) => !!p.drift && (reply === undefined || p.driftAt === undefined || reply - p.driftAt <= DRIFT_SHOW);
 };
 const names = (p: Notebook['people'][number]) => [p.name, ...p.aliases].map(n => n.trim().toLowerCase()).filter(n => n.length > 1);
+/** A change of tactics can fit the person. A strong trait alone is not drift. */
+function fidelity(p: Notebook['people'][number]) {
+  const anchors = [p.voice, p.hint, p.wants && 'Wants: ' + p.wants].filter(Boolean);
+  return `Does ${p.name} come across in character here? Judge voice and motives in context. Persistence or backing off can fit. Flag contradictions, not intensity or a pause. ${[...new Set(anchors)].join(' ') || p.role}`;
+}
 function voiceQuestion(notebook: Notebook, now: number | Moment, scene: string, questions: Record<string, DecisionQuestion>) {
   const text = scene.toLowerCase(), slipping = flagged(notebook, now);
   const person = notebook.people.find(p => p.status === 'active' && slipping(p) && names(p).some(n => text.includes(n)));
   if (!person) return;
-  questions.voice_1 = { type: 'noul', instructions: `Does ${person.name} come across in the latest reply as their whole self, true to who they are, rather than shrunk to one trait or sounding like everyone else, and still going after what they want in their own way? Who they are: ${person.voice || person.hint || person.role}. What had gone wrong: ${person.drift}`,
-    criteria: { true: `Yes, ${person.name} sounds like themselves.`, false: `No, ${person.name} is still flattened, sounds like the others, has let go of what they were after, or barely appears.` } };
+  questions.voice_1 = { type: 'noul', instructions: `${fidelity(person)} Earlier issue: ${person.drift}`,
+    criteria: { true: 'They sound and act like themselves.', false: 'The issue persists or they barely appear.' } };
 }
 
-/**
- * The smoke detector for drift: the one or two people with the biggest part in this exchange, each asked whether they
- * came across as their whole self. A low answer acts on nothing by itself; the same person low two replies running
- * calls an early check-up, which looks properly and decides (see the controller). Someone already flagged is asked
- * about by voiceQuestion instead.
- */
+/** Two consecutive low answers can call an early check-up. Require evidence. */
 function selfQuestions(notebook: Notebook, now: number | Moment, scene: string, questions: Record<string, DecisionQuestion>, marks: QuickPlan['marks']) {
   const text = scene.toLowerCase(), slipping = flagged(notebook, now);
   const count = (p: Notebook['people'][number]) => Math.max(0, ...names(p).map(n => text.split(n).length - 1));
@@ -182,9 +182,8 @@ function selfQuestions(notebook: Notebook, now: number | Moment, scene: string, 
     .map(p => ({ p, n: count(p) })).filter(x => x.n >= SELVES.mentions).sort((a, b) => b.n - a.n).slice(0, SELVES.max)
     .forEach(({ p }, i) => {
       const key = `self_${i + 1}`;
-      const who = [p.voice && `How they sound: ${p.voice}`, p.wants && `What they want: ${p.wants}`, p.hint && `How to play them: ${p.hint}`].filter(Boolean).join(' ');
-      questions[key] = { type: 'noul', instructions: `Does ${p.name} come across in the latest reply as their whole self, true to who they are: sounding like themselves rather than like everyone else, more than one trait played louder and louder, and still going after what they want in their own way? A refusal or setback can change how they go after it, but should not make them simply give up. ${who}`,
-        criteria: { true: `Yes, ${p.name} is true to themselves, or has only a small part in this reply.`, false: `No: ${p.name} is flattened, sounds like the others, or has let go of what they were after.` } };
+      questions[key] = { type: 'noul', instructions: fidelity(p),
+        criteria: { true: 'Plausible for them, or too little evidence.', false: 'Clearly generic or inconsistent with this person.' } };
       marks[key] = { kind: 'self', person: p.id };
     });
 }
@@ -195,7 +194,7 @@ function lightQuestions(notebook: Notebook, now: number | Moment = 0, scene = ''
   if (happenings || activeHappening(notebook) || notebook.happenings?.some(h => h.status === 'grown')) {
     // Happenings need to know when a scene is quiet, and never come into an intimate one.
     questions.rhythm = { type: 'choice', instructions: 'Which best describes the scene at the end of the latest reply?', criteria: RHYTHMS };
-    questions.intimate = { type: 'noul', instructions: 'Is the latest reply an intimate or sexual scene that is still going on at the end of the reply?',
+    questions.intimate = { type: 'noul', instructions: 'At the end of the latest reply, is intimacy still actively unfolding? Warmth, attraction or a routine afterward alone do not count.',
       criteria: { true: 'Yes, an intimate or sexual scene is under way and has not ended.', false: 'No, or it has ended.' } };
   }
   // A storyline grown from a happening the player followed is Grimoire's to bring in, even here: its steps are asked
