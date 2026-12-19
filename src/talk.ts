@@ -56,7 +56,7 @@ export function describeChanges(before: Notebook, after: Notebook): string[] {
 
   const people = new Map(before.people.map(p => [p.id, p]));
   const newPeople = after.people.filter(p => !people.has(p.id)).length;
-  const replayed = after.people.filter(p => { const w = people.get(p.id); return !!w && (w.wants !== p.wants || w.hint !== p.hint || w.voice !== p.voice || w.depth !== p.depth || w.sheet !== p.sheet || w.doing !== p.doing || w.status !== p.status); }).length;
+  const replayed = after.people.filter(p => { const w = people.get(p.id); return !!w && (w.wants !== p.wants || w.hint !== p.hint || w.voice !== p.voice || w.depth !== p.depth || w.sheet !== p.sheet || w.doing !== p.doing || !same(w.bonds, p.bonds) || w.status !== p.status); }).length;
   if (newPeople) out.push(`Added ${count(newPeople, 'person', 'people')}`);
   if (replayed) out.push(`Changed what ${count(replayed, 'person', 'people')} ${replayed === 1 ? 'wants or how they act' : 'want or how they act'}`);
 
@@ -100,7 +100,13 @@ export function applyChanges(base: Notebook, changes: unknown): Record<string, u
         const old = list[at] as { id: string; now?: string };
         list[at] = { ...old, ...(patch.now && patch.now !== old.now ? { later: '', afterHours: 0 } : {}), ...patch };
       }
-      else if (at >= 0 && (key === 'people' || key === 'happenings')) list[at] = { ...list[at], ...item };
+      else if (at >= 0 && key === 'people') {
+        const old = list[at] as Notebook['people'][number];
+        const patch = item as Partial<typeof old>;
+        list[at] = { ...old, ...(patch.doing !== undefined && patch.doing !== old.doing ? { next: undefined } : {}), ...patch,
+          bonds: { ...old.bonds, ...patch.bonds } } as typeof old;
+      }
+      else if (at >= 0 && key === 'happenings') list[at] = { ...list[at], ...item };
       else if (at >= 0) list[at] = item as { id: string };
       else list.push(item as { id: string });
       touched = true;

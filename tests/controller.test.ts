@@ -1943,6 +1943,24 @@ describe('the $grimoire codeword', () => {
     expect(sent(next)).not.toContain('The player asked me to move the story');
     expect(m.calls.filter(x => x.task === 'grimoire-look-v1')).toHaveLength(1);
   });
+  test('a rejected reply gets a fresh direction without another lookup or any rejected text', async () => {
+    const { h, m, c } = await setup(() => plan);
+    h.add('user', 'I wait. $grimoire');
+    await c.intercept(prompt('I wait. $grimoire'), { chatId: 'chat-1', generationType: 'normal' });
+    const rejectedSwipe = 'The phone buzzes. SECRETREJECTED.';
+    const old = h.add('assistant', rejectedSwipe);
+    const request = { chatId: 'chat-1', generationType: 'swipe' as const, rejectedSwipe, excludeMessageId: old.id };
+    const swipe = sent(await c.intercept(prompt('I wait. $grimoire'), request));
+    expect(swipe).toContain('avoiding an incoming message');
+    expect(swipe).toContain('one fresh opportunity');
+    expect(swipe).not.toMatch(/SECRETREJECTED|sealed letter|\$grimoire/);
+    expect(m.calls.filter(x => x.task === 'grimoire-look-v1')).toHaveLength(1);
+    const guided = sent(await c.intercept(prompt('I wait. $grimoire'), { ...request, regenFeedback: 'Let the phone ring.' }));
+    expect(guided).toContain('player gave guidance');
+    expect(guided).not.toContain('avoiding an incoming message');
+    h.add('user', 'I wait.');
+    expect(await c.noteFor('chat-1')).not.toContain('avoiding an incoming message');
+  });
   test('a deep look that takes too long: the reply goes ahead with the best ready step, and a swipe gets the plan', async () => {
     let release!: () => void; const gate = new Promise<void>(r => { release = r; });
     const { h, c } = await setup(async () => { await gate; return plan; }, { lookWait: 5 });

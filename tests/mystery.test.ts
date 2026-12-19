@@ -292,3 +292,12 @@ describe('the answer stays out of what the narrator sees', () => {
   });
 });
 
+
+test('a relationship entry cannot spill the mystery answer in a narrator note', () => {
+  const b = withMystery();
+  b.people[0].bonds = { trust: ANSWER, debt: 'Owes Cole a coffee.' };
+  const shown = note(b, 14);
+  expect(shown).not.toContain(ANSWER);
+  expect(shown).toContain('Owes Cole a coffee');
+  expect(b.people[0].bonds.trust).toBe(ANSWER);
+});

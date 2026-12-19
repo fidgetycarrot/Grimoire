@@ -217,6 +217,19 @@ function leakTest(notebook: Notebook): ((text: string, own?: boolean) => boolean
     return own ? score(text) >= 4 : (named && score(text) >= 3) || score(text) >= 5;
   };
 }
+/** Quietly withhold optional details resembling the answer. No retry. */
+export function safeRelationships(book: Notebook): Notebook {
+  const hit = leakTest(book);
+  if (!hit) return book;
+  return { ...book, people: book.people.map(p => {
+    const own = p.id === book.mystery?.culprit;
+    if (!p.bonds && !p.next) return p;
+    const out = { ...p };
+    if (p.bonds) out.bonds = Object.fromEntries(Object.entries(p.bonds).filter(([, v]) => !hit(v, own)));
+    if (p.next && hit(p.next.doing, own)) delete out.next;
+    return out;
+  }) };
+}
 export function mysteryLeaks(notebook: Notebook): string[] {
   const hit = leakTest(notebook), m = notebook.mystery;
   if (!hit || !m) return [];

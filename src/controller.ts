@@ -1,3 +1,5 @@
+import { peopleAt } from './people';
+import { device, playerChange, sceneFacts } from './scene';
 import { storyMode, lifeAt, localNow, localDetail, sandboxContext, visitAfter, type Visit } from './sandbox';
 import type { SpindleAPI, LlmMessageDTO, InterceptorContextDTO, InterceptorResultDTO } from 'lumiverse-spindle-types';
 import { absoluteHours, advanceClock, describeClock, describeDuration, durationHours, type StoryClock } from './clock';
@@ -792,7 +794,8 @@ export class NotebookController {
             const checks = checkRecipe(learned, replies, variables), values = readTracker(learned, checks, replies, variables);
             const types = Object.fromEntries(learned.fields.map(f => [f.name, f.type])) as Record<string, FieldType>;
             const { clock } = liveClock(result.notebook.clock, values, types);
-            const notebook = stamp({ ...result.notebook, clock }, { hours: absoluteHours(clock), reply: storyReplies(this.turns(current.recipe, messages)).length });
+            let notebook = stamp({ ...result.notebook, clock }, { hours: absoluteHours(clock), reply: storyReplies(this.turns(current.recipe, messages)).length });
+            if (state.preferences.planner === 'sandbox') notebook = peopleAt(notebook, absoluteHours(clock), presentPeople(notebook, replies[0] ?? '', values.present));
             // Covers only what the model actually read, so a reply that arrived meanwhile is picked up by the next check-up.
             const covered = await fingerprints(conversation(messages));
             const visit = state.preferences.planner === 'sandbox'
@@ -867,7 +870,7 @@ export class NotebookController {
     // The raw replies, only while a tracker still has to be learned or fixed.
     const learning = !state.recipe.fields.length || live.state.checks.some(c => c.status === 'unavailable');
     const sandbox = state.preferences.planner === 'sandbox';
-    const observed = sandbox ? { ...base.notebook, life: lifeAt(base.notebook.life ?? [], live.now) } : base.notebook;
+    const observed = sandbox ? { ...peopleAt(base.notebook, live.now, this.presentNow(live)), life: lifeAt(base.notebook.life ?? [], live.now) } : base.notebook;
     const input = {
       notebook: { ...observed, clock: live.clock, life: sandbox ? observed.life : undefined }, pace: state.pace, chat, trackerText: live.text, trackerValues: live.values, trackerChecks: live.state.checks, recipe: state.recipe,
       clockOwner: { day: live.sources.day, hour: live.sources.hour }, due: dueThreads(base.notebook, live.moment).map(d => ({ thread: d.thread.id, step: d.step.id })),
@@ -908,6 +911,7 @@ export class NotebookController {
           }
           const worldAt = Math.max(live.now, absoluteHours(liveClock(revised.clock, live.values, live.types).clock));
           let merged = mergeRevision(base.notebook, revised, live.moment, sandbox ? { worldAt } : {});
+          if (sandbox) merged = peopleAt(merged, worldAt, presentPeople(merged, this.narrated(live), this.listed(live)));
           // A new part of the story opens with its main storyline's first moment.
           if (storyMode(state.preferences) && isNewArc(base.notebook, merged)) merged = openArc(merged, 'chapter');
           const asked = happeningsOn(input.preferences) ? happeningsNeeded(base.notebook.happenings, sandbox) : null;
@@ -942,7 +946,7 @@ export class NotebookController {
           if (sandbox && live.values.location && (!visit || visit.focus === 'free') && current.pace !== 'quiet' &&
               !current.intimateNow && written.rhythm === 'calm' && !written.happenings?.some(h => h.status === 'out' || h.status === 'following')) {
             const here = localNow(written, absoluteHours(clock), live.values.location);
-            if (here && here.now !== visit?.noticed) visit = visitAfter(written, visit, null, live.values.location, absoluteHours(clock), live.moment.reply ?? 0, true);
+            if (here && (here.id !== visit?.here || here.now !== (visit.pending ?? visit.noticed))) visit = visitAfter(written, visit, null, live.values.location, absoluteHours(clock), live.moment.reply ?? 0, true);
           }
           const version: Version = { ...(sandbox && visit ? { visit } : {}), notebook: { ...written, clock }, covered: read, at: Date.now(), reason, ...(live.values.location ? { location: live.values.location } : {}) };
           // Keep the base version and anything before it; drop versions from a history that no longer matches.
@@ -1280,7 +1284,7 @@ export class NotebookController {
   async saveSettings(value: unknown) { const settings = validSettings(value); await this.api.userStorage.setJson('settings.json', settings, { userId: this.userId }); return settings; }
 
   // ----- The prompt -------------------------------------------------------------
-  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }): Promise<string> {
+  async noteFor(chatId: string, exclude?: string, guided = false, push?: { only: boolean; look?: Look }, rejected = ''): Promise<string> {
     return this.serial(chatId, async () => {
       const state = await this.load(chatId);
       if (!state?.enabled || !state.versions.length) return '';
@@ -1288,6 +1292,16 @@ export class NotebookController {
       if (!live) return '';
       // The narrator is answering out-of-character talk: no story guidance, and nothing from the notebook to repeat.
       if (live.turns.at(-1)?.role === 'user' && live.turns.at(-1)?.ooc) return '';
+      const last = live.turns.at(-1);
+      const action = last?.role === 'user' ? playerChange(last.content) : undefined;
+      const alternate = !guided && !!rejected && !push?.look;
+      const kind = alternate && device(readable(rejected, 5000));
+      const holdFor = guided ? '' : [
+        action === 'leave' ? 'Follow the move first. Leave the old room, its people and offers behind unless the chat brings them along.' :
+        action === 'decline' ? 'Honor the player’s change of focus. Let the old offer go.' : '',
+        alternate ? 'Try a different response within this scene' + (kind ? ', avoiding ' + kind : '') + '. No forced interruption.' : '',
+        (alternate || action) && push ? 'Give one fresh opportunity that fits after their action. Stop before their decision.' : '',
+      ].filter(Boolean).join(' ');
       const recent = live.turns.slice(-2).map(t => t.content).join('\n');
       const clockMayLag = (live.sources.day !== 'tracker' || live.sources.hour !== 'tracker') && this.repliesSince(live) > 0;
       const settings = await this.settings();
@@ -1299,7 +1313,19 @@ export class NotebookController {
       const at = whereabouts(live.version.notebook.buildings ?? [], live.values.location, state.building);
       // Openings are judged by the quick check. Without a working one, steps come in on the clock as before.
       const watched = settings.quick.enabled && this.decisionsReady() && state.quick?.ok !== false;
-      return buildNote({ ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: live.version.notebook, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: live.values.location, narrated: this.narrated(live), trackerPresent: this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
+      const leaving = action === 'leave';
+      const locationField = state.recipe.fields.find(f => f.name === 'location' && f.source.kind !== 'variable');
+      const window = live.turns.slice(-10);
+      if (locationField && live.values.location) {
+        for (let i = window.length - 1; i >= 0; i--) {
+          const turn = window[i];
+          if (turn.role !== 'assistant' || turn.ooc) continue;
+          if (readField(locationField, turn.content, {}) !== live.values.location) { window.splice(0, i + 1); break; }
+        }
+      }
+      const facts = leaving || state.skipHours ? '' : sceneFacts(window, this.presentNow(live));
+      const book = state.preferences.planner === 'sandbox' ? peopleAt(live.version.notebook, live.now) : live.version.notebook;
+      return buildNote({ holdFor, facts, ...(push ? { push } : {}), light: !storyMode(state.preferences), sandbox: state.preferences.planner === 'sandbox', visit: live.version.visit, intimate, noNewHappening: state.intimateNow || !watched || !happeningsOn(state.preferences), ...(goon ? { goon } : {}), ...(scene ? { scene } : {}), ...(staged ? { staged } : {}), blocked: state.blocked ?? [], ...(watched ? { open: state.open ?? [], missed: state.missed ?? [] } : {}), away, layout: at && !leaving ? layoutLine(at) : undefined, size: state.preferences.size, sinceNewFace: (live.moment.reply ?? 0) - state.newFaceAt, notebook: book, pace: state.pace, clock: live.clock, now: live.moment, held: state.held, reworking: this.reworking(state, live), recent, location: leaving ? undefined : live.values.location, narrated: leaving ? '' : this.narrated(live), trackerPresent: leaving ? undefined : this.listed(live), skipHours: state.skipHours, clockMayLag, guided, notes: state.notes.map(n => n.text) });
     });
   }
   async macro(name: 'clock' | 'pace', chatId: string | undefined): Promise<string> {
@@ -1313,7 +1339,7 @@ export class NotebookController {
       return !storyMode(state.preferences) ? '' : paceLine(state.pace, live.version.notebook);
     });
   }
-  async intercept(messages: LlmMessageDTO[], context: Pick<InterceptorContextDTO, 'chatId' | 'generationType' | 'excludeMessageId'> & { regenFeedback?: string; isDryRun?: boolean }): Promise<LlmMessageDTO[] | InterceptorResultDTO> {
+  async intercept(messages: LlmMessageDTO[], context: Pick<InterceptorContextDTO, 'chatId' | 'generationType' | 'excludeMessageId'> & { regenFeedback?: string; rejectedSwipe?: string; isDryRun?: boolean }): Promise<LlmMessageDTO[] | InterceptorResultDTO> {
     if (!['normal', 'regenerate', 'swipe'].includes(context.generationType) || !context.chatId) return messages;
     // The codeword is for Grimoire, never the narrator: it comes out of every message. A message that was only the
     // codeword becomes the player's character carrying on with what they were doing.
@@ -1334,24 +1360,25 @@ export class NotebookController {
     if (!exclude) { try { const last = conversation(await this.api.chat.getMessages(context.chatId)).at(-1); if (last?.role === 'assistant' && (context.generationType !== 'normal' || !last.content.trim())) exclude = last.id; } catch { /* use the whole chat */ } }
     // A swipe with guidance: the player has said what this reply should be, so the note must not pull another way.
     const guided = context.generationType !== 'normal' && typeof context.regenFeedback === 'string' && context.regenFeedback.trim().length > 0;
+    const rejected = !guided && context.generationType !== 'normal' && typeof context.rejectedSwipe === 'string' ? context.rejectedSwipe.trim() : '';
     // The player asked for the story to move: a deep look decides how, if it comes back in time.
     let push: { only: boolean; look?: Look } | undefined;
     if (typed && !guided) {
       try {
-        const found = await this.lookFor(context.chatId, exclude, (await this.settings()).lookWait ?? 15, !!context.isDryRun);
+        const found = await this.lookFor(context.chatId, exclude, (await this.settings()).lookWait ?? 15, !!context.isDryRun, !!rejected);
         if (found) {
           push = { only: found.only, ...(found.look ? { look: found.look } : {}) };
           // Remembered so the chronicle can say what happened with it, and the reply checker can see whether it landed.
           if (!context.isDryRun) await this.serial(context.chatId, async () => {
             const current = await this.load(context.chatId);
             if (!current) return;
-            current.pushed = { player: found.player, look: !!found.look, at: Date.now(), ...(found.look ? { move: found.look.move } : {}) };
+            current.pushed = found.alternate ? undefined : { player: found.player, look: !!found.look, at: Date.now(), ...(found.look ? { move: found.look.move } : {}) };
             await this.save(current);
           }).catch(() => {});
         }
       } catch (error) { push = undefined; void this.noteCodeword(context.chatId, `Not used: something went wrong (${error instanceof Error ? error.message.slice(0, 120) : 'unknown'}).`); }
     } else if (typed && guided) void this.noteCodeword(context.chatId, 'Not used: a swipe with guidance is your say on the reply, so the word steps back.');
-    try { note = await this.noteFor(context.chatId, exclude, guided, push); } catch { return messages; }
+    try { note = await this.noteFor(context.chatId, exclude, guided, push, rejected); } catch { return messages; }
     if (!note) return messages;
     note += await this.memoryNote(context.chatId, messages, exclude);
     // Keep a trailing assistant prefill last, so the note never breaks it.
@@ -1375,7 +1402,7 @@ export class NotebookController {
    * The codeword's deep look, for the player message just sent. The reply waits for it up to `wait` seconds; if it
    * isn't back by then, the note uses the notebook's best ready step, and the look keeps going so a swipe can use it.
    */
-  private async lookFor(chatId: string, exclude: string | undefined, wait: number, dry: boolean): Promise<{ only: boolean; look?: Look; player: string } | null> {
+  private async lookFor(chatId: string, exclude: string | undefined, wait: number, dry: boolean, rejected: boolean): Promise<{ alternate?: boolean; only: boolean; look?: Look; player: string } | null> {
     const state = await this.load(chatId);
     if (!state?.enabled || !state.versions.length) { void this.noteCodeword(chatId, 'Not used: Grimoire is off for this chat, or it has no notebook.'); return null; }
     const live = await this.live(state, await this.api.chat.getMessages(chatId), exclude);
@@ -1388,6 +1415,10 @@ export class NotebookController {
     }
     const only = !splitOoc(player.content).story.trim();
     const key = `${player.id}:${(await fingerprints([player]))[0]}`;
+    // A late result never used on the rejected reply still gets its first chance.
+    if (playerChange(player.content) || (rejected && !(state.look?.key === key && state.pushed?.player === player.id && state.pushed.ready))) {
+      return { player: player.id, only, alternate: true };
+    }
     if (state.look?.key === key) { void this.noteCodeword(chatId, 'Used the deep look from before (a swipe).'); return { only, look: state.look.look, player: player.id }; }
     if (dry) return { only, player: player.id };
     void this.noteCodeword(chatId, `Seen. Deep look started; the reply waits up to ${wait} seconds.`);
@@ -1409,7 +1440,7 @@ export class NotebookController {
       const here = sandbox && localNow(live.version.notebook, live.now, live.values.location, live.version.visit);
       look = await askJson(ask, lookMessages({
         sandbox, local: here ? localDetail(live.version.notebook, here) : undefined,
-        said: only ? '' : readable(splitOoc(player.content).story, 2000), light, notebook: live.version.notebook,
+        said: only ? '' : readable(splitOoc(player.content).story, 2000), light, notebook: sandbox ? peopleAt(live.version.notebook, live.now) : live.version.notebook,
         chat: story.slice(-10).map(t => ({ role: t.role, content: told(t, 2500) })),
         raw: light && !sandbox ? storyReplies(story).slice(-3).map(t => t.content.slice(0, 6000)) : [],
         place: live.values.location ?? '', present: presentPeople(live.version.notebook, this.narrated(live), this.listed(live)).map(p => p.name),
@@ -1509,6 +1540,15 @@ export class NotebookController {
       // Out-of-character talk isn't story: nothing to check, nothing counted.
       if (live.turns.at(-1)?.ooc) { await this.save(state); return null; }
       const settings = await this.settings();
+      // A world change belongs to the reply that established it, including when the quick check is off.
+      if (state.preferences.planner === 'sandbox' && live.turns.at(-1)?.role === 'assistant') {
+        const advanced = peopleAt(live.version.notebook, live.now, this.presentNow(live));
+        if (advanced !== live.version.notebook) {
+          live.version = { ...live.version, notebook: advanced, covered: live.prints, quick: true, reason: 'People', at: Date.now() };
+          state.versions = prune([...state.versions, live.version]);
+          live.index = state.versions.length - 1;
+        }
+      }
       // The quick check runs outside the chat's queue so the next reply's note never waits on it.
       if (settings.quick.enabled && this.decisionsReady() && !this.quickRunning.has(chatId) && live.turns.at(-1)?.role === 'assistant') { await this.save(state); return { live, settings, light: !storyMode(state.preferences) }; }
       if (state.preferences.planner === 'sandbox' && (!settings.quick.enabled || !this.decisionsReady())) {
@@ -1615,8 +1655,16 @@ export class NotebookController {
       // A happening might come in with the next reply: code rolls for it here, and the quick check confirms it fits.
       const sandbox = live.state.preferences.planner === 'sandbox';
       const around = happeningsOn(live.state.preferences);
-      const pick = around && live.state.pace !== 'quiet' && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox) : null;
+      const change = playerChange(said);
+      const pick = around && !change && live.state.pace !== 'quiet' && !live.state.intimateNow && !this.reworking(live.state, live) ? chooseHappening(live.version.notebook, live.moment.reply ?? 0, this.random, sandbox, live.replies.slice(0, 4).map(r => readable(r, 3000))) : null;
       const plan = quickQuestions(live.version.notebook, live.moment, `${said}\n${readable(reply.content, 8000)}\n${live.values.location ?? ''}`, light, { on: around, pick, sandbox, location: live.values.location });
+      // One extra question only for the immediately preceding local cue.
+      const pending = live.version.visit;
+      if (sandbox && !change && pending?.pending && pending.cue !== undefined && pending.cue + 1 === live.moment.reply &&
+          localNow(live.version.notebook, live.now, live.values.location, pending)?.now === pending.pending) {
+        plan.questions.local_shown = { type: 'noul', instructions: 'Did the latest narrator reply actually show this local detail? ' + pending.pending,
+          criteria: { true: 'Visible in the reply, even in passing.', false: 'Absent or only planned.' } };
+      }
       // The player asked for the story to move: did the reply bring in what the deep look picked?
       const playerTurn = [...live.turns].reverse().find(t => t.role === 'user');
       const pushed = live.state.pushed?.player === playerTurn?.id ? live.state.pushed : undefined;
@@ -1625,7 +1673,7 @@ export class NotebookController {
       // The note led with a ready-made plan for a due step: judge the step by the plan the narrator was given.
       const replyNow = live.moment.reply ?? 0, ready = live.state.staged;
       // The note used it for any reply up to STAGE_FRESH later, including a swipe of the reply it was written after.
-      const stagedNow = ready && ready.reply <= replyNow && replyNow - ready.reply <= STAGE_FRESH ? ready : undefined;
+      const stagedNow = !change && ready && ready.reply <= replyNow && replyNow - ready.reply <= STAGE_FRESH ? ready : undefined;
       const stagedKey = stagedNow ? Object.entries(plan.marks).find(([k, m]) => k.startsWith('due_') && m.kind === 'step' && m.step === stagedNow.step)?.[0] : undefined;
       if (stagedKey) plan.questions[stagedKey] = { ...plan.questions[stagedKey], instructions: `${plan.questions[stagedKey].instructions} It was planned for this reply as: ${stagedNow!.look.move}` };
       let result: DecisionResult | null = null, error = '';
@@ -1654,11 +1702,15 @@ export class NotebookController {
         const pushAnswer = result?.answers.push_1;
         if (state.pushed && pushAnswer?.type === 'noul') state.pushed = { ...state.pushed, landed: pushAnswer.noul >= 0.7 };
         if (result && covers(live.prints, now.prints) && live.state.preferences.planner === state.preferences.planner) {
-          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random);
+          const movedOn = !!change || !!(live.version.location && live.values.location && live.version.location !== live.values.location);
+          outcome = applyQuick(now.version.notebook, plan, result, now.moment, said, this.random, movedOn);
           const nbNow = outcome.notebook;
+          // A delayed answer must never confirm a different place or a replacement cue.
+          const sameCue = pending?.pending === now.version.visit?.pending && pending?.here === now.version.visit?.here &&
+            pending?.cue === now.version.visit?.cue && now.moment.reply === live.moment.reply;
           const visit = sandbox ? visitAfter(nbNow, now.version.visit, result, now.values.location, now.now, now.moment.reply ?? 0,
             !outcome.intimate && state.pace !== 'quiet' && ['stalled', 'calm'].includes(nbNow.rhythm) &&
-            !nbNow.happenings?.some(h => h.status === 'out' || h.status === 'following')) : undefined;
+            !nbNow.happenings?.some(h => h.status === 'out' || h.status === 'following'), !!plan.questions.local_shown && sameCue) : undefined;
           if (visit && JSON.stringify(visit) !== JSON.stringify(now.version.visit)) outcome.changed = true;
           // Bring the happening in with the next reply, if the scene is quiet and nothing planned is coming in now.
           if (pick && outcome.fits === pick.id && happeningsOn(state.preferences) && !outcome.intimate && !outcome.mysteryEnded && !outcome.revealed && !outcome.shifted && !outcome.followed && !this.reworking(state, now)) {

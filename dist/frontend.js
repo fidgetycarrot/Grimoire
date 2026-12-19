@@ -230,7 +230,7 @@ function describeDuration(hours) {
 }
 
 // src/types.ts
-var VERSION = "0.43.0";
+var VERSION = "0.44.0";
 var CHAPTER_WORKING = "Starting a new chapter";
 var NO_MYSTERY = "Notebook ready, without the mystery";
 var CHAPTER_DONE = "New chapter ready";
@@ -934,7 +934,7 @@ function setup(ctx) {
     d.body.append(check, el("p", "gm-hint", "Reads the latest chat and updates the plan. Check-ups also run on their own when a scene changes, time jumps, or enough replies pass."), el("div", "gm-sub"), skipRow, skip, el("div", "gm-sub"), ...storyMode(view.preferences) ? [labeled("Keep one story shape for this chat", kept, "If this part of the story already has the other shape, the change starts with the next part."), keep, el("div", "gm-sub")] : [], labeled("Who plans the story", planner, PLANNER_HINT), ...view.preferences.planner === "sandbox" ? [el("p", "gm-hint", SANDBOX_HINT)] : [], labeled("How big the world gets", size, "Grow naturally: new people and places now and then, and people you’ve met come back. A big world: more of both, more often. Keep it close: the story stays with the places and people it has."), el("div", "gm-sub"), aroundRow, el("p", "gm-hint", AROUND_HINT), el("div", "gm-sub"), goonRow, el("p", "gm-hint", GOON_HINT), el("div", "gm-sub"), remove);
     return d.root;
   }
-  const QUICK_WORDS = [[/^due_/, "Planned development shown"], [/^reach_/, "It could reach you here"], [/^moment_/, "Possible moment happened"], [/^detail_mentioned$/, "Breadcrumb mentioned"], [/^echo_heard$/, "Echo heard"], [/^callback_/, "Breadcrumb paid off"], [/^fits_/, "Storyline still fits"], [/^truth_/, "Secret came out"], [/^clue_/, "Clue found"], [/^theory$/, "You named an answer"], [/^story_shift$/, "Change of direction"], [/^rushing$/, "Rushing"], [/^intimate$/, "Intimate scene"], [/^new_turn$/, "Something new"], [/^new_problem$/, "New problem"], [/^easy_fix$/, "Solved too easily"], [/^voice_/, "Back to themselves"], [/^self_/, "Still themselves"], [/^push_/, "$grimoire move came in"], [/^roadside_fits$/, "Something could happen here"], [/^roadside_shown$/, "Something came up"], [/^roadside_found$/, "Found the next thing"], [/^roadside_still$/, "Still following it"]];
+  const QUICK_WORDS = [[/^due_/, "Planned development shown"], [/^reach_/, "It could reach you here"], [/^moment_/, "Possible moment happened"], [/^detail_mentioned$/, "Breadcrumb mentioned"], [/^echo_heard$/, "Echo heard"], [/^callback_/, "Breadcrumb paid off"], [/^fits_/, "Storyline still fits"], [/^truth_/, "Secret came out"], [/^clue_/, "Clue found"], [/^theory$/, "You named an answer"], [/^story_shift$/, "Change of direction"], [/^rushing$/, "Rushing"], [/^intimate$/, "Intimate scene"], [/^new_turn$/, "Something new"], [/^new_problem$/, "New problem"], [/^easy_fix$/, "Solved too easily"], [/^voice_/, "Back to themselves"], [/^self_/, "Still themselves"], [/^push_/, "$grimoire move came in"], [/^local_shown$/, "Local detail appeared"], [/^roadside_fits$/, "Something could happen here"], [/^roadside_shown$/, "Something came up"], [/^roadside_found$/, "Found the next thing"], [/^roadside_still$/, "Still following it"]];
   const RHYTHM_WORDS = { calm: "calm", rising: "building", peak: "big moment", aftermath: "aftermath", stalled: "stalled" };
   const STAGE_WORDS = { setup: "setup", rising: "rising action", climax: "climax", resolution: "resolution", ki: "introduction", sho: "development", ten: "the turn", ketsu: "bringing it together" };
   const part = (title, about) => {
@@ -1257,7 +1257,7 @@ function setup(ctx) {
         name.append(el("span", "gm-chip", "not met"));
       if (p.status === "gone")
         name.append(el("span", "gm-chip", "gone"));
-      e.append(name, el("p", "gm-small", `Wants ${p.wants}`), ...p.doing ? [el("p", "gm-meta", `Doing: ${p.doing}`)] : [], ...p.voice ? [el("p", "gm-meta", `Voice: ${p.voice}`)] : [], ...p.drift ? [el("p", "gm-meta", `Slipping: ${p.drift}`)] : [], ...p.depth ? [el("p", "gm-meta", `More than their role: ${p.depth}`)] : [], ...p.own ? [el("p", "gm-meta", `Your description: ${p.own}`)] : [], ...p.sheet ? [el("p", "gm-meta", `Sheet: ${p.sheet}`)] : []);
+      e.append(name, el("p", "gm-small", `Wants ${p.wants}`), ...p.doing ? [el("p", "gm-meta", `Doing: ${p.doing}`)] : [], ...Object.entries(p.bonds ?? {}).map(([k, v]) => el("p", "gm-meta", k + " — " + v)), ...p.next ? [el("p", "gm-meta", "If left alone after " + p.next.afterHours + " hours — " + p.next.doing)] : [], ...p.voice ? [el("p", "gm-meta", `Voice: ${p.voice}`)] : [], ...p.drift ? [el("p", "gm-meta", `Slipping: ${p.drift}`)] : [], ...p.depth ? [el("p", "gm-meta", `More than their role: ${p.depth}`)] : [], ...p.own ? [el("p", "gm-meta", `Your description: ${p.own}`)] : [], ...p.sheet ? [el("p", "gm-meta", `Sheet: ${p.sheet}`)] : []);
       people.append(e);
     }
     const threads = section("Threads");
@@ -2044,7 +2044,7 @@ function setup(ctx) {
         ribbon.dataset.landed = String(p.landed);
       if (!p.look)
         ribbon.dataset.state = p.ready ? "ready" : p.failed ? "failed" : "working";
-      const words = !p.look ? p.ready ? "This reply went ahead without the deep look. It’s ready now: swipe to use it." : p.failed ? "This reply went ahead without the deep look, and it didn’t finish. Send $grimoire again to retry." : "This reply went ahead without the deep look. Grimoire is still working on it; this line updates when it’s ready." : p.landed === true ? "Grimoire’s deep look shaped this reply, and it landed." : p.landed === false ? "Grimoire picked a move, but the narrator went another way. A swipe tries the same move again." : "Grimoire’s deep look shaped this reply.";
+      const words = !p.look ? p.ready ? "This reply went ahead without the deep look. It’s ready now: swipe to use it." : p.failed ? "This reply went ahead without the deep look, and it didn’t finish. Send $grimoire again to retry." : "This reply went ahead without the deep look. Grimoire is still working on it; this line updates when it’s ready." : p.landed === true ? "Grimoire’s deep look shaped this reply, and it landed." : p.landed === false ? "Grimoire picked a move, but the narrator went another way. A swipe can take another direction." : "Grimoire’s deep look shaped this reply.";
       ribbon.append(el("span", "gm-tome-push-mark", "✦ $grimoire"), el("span", "", words));
       tomeHost.append(ribbon);
     }

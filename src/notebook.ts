@@ -1,3 +1,4 @@
+import { personal, timeNext, peopleAt, type Next, type Bonds } from './people';
 import { readLife, updateLife, type LocalLife } from './sandbox';
 import { absoluteHours, type StoryClock } from './clock';
 import type { Alone } from './alone';
@@ -26,6 +27,8 @@ export interface Thread {
   /** The player character has taken part in it. Once true it stays true, and its ending is no longer rolled. */ involved?: boolean;
 }
 export interface Person {
+  bonds?: Bonds;
+  next?: Next;
   id: string; name: string; aliases: string[]; role: string; wants: string; doing: string; hint: string;
   /** How they talk, so the narrator gives each person a voice of their own. */ voice: string;
   /** What keeps them from being a stock type: a contradiction, a specific detail, a tie to the world. */ depth: string;
@@ -183,12 +186,15 @@ export function validateNotebook(value: unknown): Notebook {
   const people = unique(list(input.people, 'people', LIMITS.people).map((item, i): Person => {
     const p = record(item), path = `people[${i}]`;
     return {
+      ...personal(p),
       id: id(p.id, `${path}.id`), name: text(p.name, `${path}.name`, 80, false),
       aliases: list(p.aliases, `${path}.aliases`, 8).map((a, j) => text(a, `${path}.aliases[${j}]`, 80, false)),
       role: text(p.role, `${path}.role`, LIMITS.short), wants: text(p.wants, `${path}.wants`), doing: text(p.doing, `${path}.doing`),
       hint: text(p.hint, `${path}.hint`), voice: text(p.voice, `${path}.voice`, 300), depth: text(p.depth, `${path}.depth`, 400), sheet: text(p.sheet, `${path}.sheet`, LIMITS.sheet), own: text(p.own, `${path}.own`, LIMITS.own), ...(typeof p.drift === 'string' && p.drift.trim() ? { drift: text(p.drift, `${path}.drift`, 300) } : {}), ...(Number.isInteger(p.driftAt) && (p.driftAt as number) >= 0 ? { driftAt: p.driftAt as number } : {}), met: p.met === true, status: choice(p.status, ['active', 'gone'] as const, `${path}.status`, 'active'),
     };
   }), 'people');
+  let scheduled = 0;
+  for (const person of people) if (person.next && ++scheduled > 3) delete person.next;
   if (people.filter(p => p.sheet).length > LIMITS.sheets) fail(`Write a sheet for at most ${LIMITS.sheets} people: the ones who matter most.`);
   const personIds = new Set(people.map(p => p.id));
   const threads = unique(list(input.threads, 'threads', LIMITS.threads).map((item, i): Thread => {
@@ -309,7 +315,8 @@ export function mergeRevision(previous: Notebook, revised: Notebook, now: number
   // The player's own words about a person stay exactly as they wrote them.
   // A drift fix keeps the reply it was written at while it stays the same; a new one is stamped afresh.
   fresh.people = fresh.people.map(p => { const old = previous.people.find(x => x.id === p.id), { driftAt: _d, ...rest } = p;
-    return { ...rest, own: old?.own ?? '', ...(p.drift && old?.drift === p.drift && old.driftAt !== undefined ? { driftAt: old.driftAt } : {}) }; });
+    return { ...timeNext(rest, old, options.worldAt), own: old?.own ?? '', ...(p.drift && old?.drift === p.drift && old.driftAt !== undefined ? { driftAt: old.driftAt } : {}) }; });
+  if (options.worldAt !== undefined) fresh.people = peopleAt(fresh, options.worldAt).people;
   // Something that came out can't go back to being secret.
   const lost = previous.story.cameOut.filter(r => !fresh.story.cameOut.some(x => sameText(x.text, r.text)));
   const story = { ...fresh.story, cameOut: carryRevealed(previous, [...fresh.story.cameOut, ...lost.map(({ text }) => ({ text }))]) };
@@ -350,6 +357,7 @@ function carryAlone(old: Thread | undefined, thread: Thread): Partial<Thread> {
 /** For edits made by the player: anything may change, but recorded times stay with their ids. */
 export function keepTimes(previous: Notebook, edited: Notebook, now: number | Moment): Notebook {
   const { mystery: _m, happenings: _h, ...fresh } = withoutTimes(edited), mystery = carryMysteryTimes(previous.mystery, edited.mystery), happenings = carryHappeningTimes(previous.happenings, edited.happenings);
+  fresh.people = fresh.people.map(p => timeNext(p, previous.people.find(x => x.id === p.id), moment(now).hours));
   if (edited.life) fresh.life = updateLife(previous.life?.filter(p => edited.life!.some(l => l.id === p.id)), edited.life, moment(now).hours);
   return stamp({ ...fresh, ...(mystery ? { mystery } : {}), ...(happenings ? { happenings } : {}), story: { ...fresh.story, cameOut: carryRevealed(previous, fresh.story.cameOut) }, arc: carryArc(previous, fresh.arc), seeds: carrySeedTimes(previous, fresh.seeds), threads: fresh.threads.map(thread => {
     const old = previous.threads.find(t => t.id === thread.id);
@@ -363,12 +371,15 @@ export function keepTimes(previous: Notebook, edited: Notebook, now: number | Mo
 export function withoutTimes(notebook: Notebook): Notebook {
   // Quick-check flags go too: a check-up or an edit has the final say.
   const { startReply: _arcStart, opening: _opening, ...arc } = notebook.arc;
-  return { ...notebook, ...(notebook.life ? { life: notebook.life.map(({ since, ...p }) => p) } : {}), ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), ...(notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
+  const people = notebook.people.map(p => p.next ? { ...p, next: { doing: p.next.doing, afterHours: p.next.afterHours } } : p);
+  return { ...notebook, people, ...(notebook.life ? { life: notebook.life.map(({ since, ...p }) => p) } : {}), ...(notebook.mystery ? { mystery: withoutMysteryTimes(notebook.mystery) } : {}), ...(notebook.happenings ? { happenings: withoutHappeningTimes(notebook.happenings) } : {}), arc, story: { ...notebook.story, cameOut: notebook.story.cameOut.map(({ text }) => ({ text })) }, seeds: notebook.seeds.map(({ plantedAt: _p, paidAt: _q, echoAt: _e, quick: _k, ...seed }) => seed), beats: notebook.beats.map(({ quick: _k, ...beat }) => beat),
     threads: notebook.threads.map(({ startAt: _start, startReply: _reply, ...thread }) => ({ ...thread, steps: thread.steps.map(({ at: _at, atReply: _atReply, quick: _k, ...step }) => step) })) };
 }
 /** Fill in code-owned times: when a thread began, when a step happened. */
 export function stamp(notebook: Notebook, now: number | Moment): Notebook {
   const m = moment(now), reply = m.reply;
+  if (notebook.people.some(p => p.next && p.next.since === undefined)) notebook = { ...notebook,
+    people: notebook.people.map(p => p.next && p.next.since === undefined ? timeNext(p, undefined, m.hours) : p) };
   if (notebook.life?.some(p => p.since === undefined)) notebook = { ...notebook, life: notebook.life.map(p => ({ ...p, since: p.since ?? m.hours })) };
   if (reply !== undefined && notebook.people.some(p => p.drift && p.driftAt === undefined)) notebook = { ...notebook, people: notebook.people.map(p => p.drift && p.driftAt === undefined ? { ...p, driftAt: reply } : p) };
   const seeds = reply === undefined ? notebook.seeds : notebook.seeds.map(seed => ({ ...seed,

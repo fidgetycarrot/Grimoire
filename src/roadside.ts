@@ -1,3 +1,4 @@
+import { repeated } from './scene';
 import type { DecisionAnswer, DecisionQuestion, DecisionResult } from 'lumiverse-spindle-types';
 import { NotebookError, type Notebook, type Thread } from './notebook';
 
@@ -239,7 +240,7 @@ export function activeHappening(notebook: Notebook): Happening | undefined {
  * play, a while since the last, not in the opening stretch, and a roll. A loud one only when the story has stalled.
  * Tones rotate, and something coming back goes first.
  */
-export function chooseHappening(notebook: Notebook, reply: number, random: () => number, sandbox = false): Happening | null {
+export function chooseHappening(notebook: Notebook, reply: number, random: () => number, sandbox = false, recent: string[] = []): Happening | null {
   const list = notebook.happenings ?? [];
   if (!list.length || activeHappening(notebook) || reply < ROADSIDE.gap) return null;
   const last = Math.max(-Infinity, ...list.map(h => h.at ?? -Infinity));
@@ -248,8 +249,12 @@ export function chooseHappening(notebook: Notebook, reply: number, random: () =>
   const ready = list.filter(h => usable(h) && (h.back === undefined || h.back <= reply) && (!h.loud || (!sandbox && stalled)));
   if (!ready.length || random() >= ROADSIDE.chance) return null;
   const lastTone = [...list].filter(h => h.at !== undefined).sort((a, b) => b.at! - a.at!)[0]?.tone;
-  const returning = ready.filter(h => h.returning), fresh = ready.filter(h => h.tone !== lastTone);
-  const pool = returning.length ? returning : fresh.length ? fresh : ready;
+  // Compare what actually appeared, including the narrator's own devices. A deliberate return can still pay off.
+  const seen = list.filter(h => h.shownAt !== undefined && reply - h.shownAt <= 40).map(h => h.notice);
+  const different = ready.filter(h => !repeated(h.notice, [...seen, ...recent]));
+  const choices = different.length ? different : ready;
+  const returning = ready.filter(h => h.returning), fresh = choices.filter(h => h.tone !== lastTone);
+  const pool = returning.length ? returning : fresh.length ? fresh : choices;
   return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
 }
 /** Bring one in with the next reply. */
@@ -299,7 +304,7 @@ const yes = (a: DecisionAnswer | undefined) => a?.type === 'noul' && a.noul >= 0
 const no = (a: DecisionAnswer | undefined) => a?.type === 'noul' && a.noul <= 0.3;
 export interface HappeningOutcome { notebook: Notebook; changed: boolean; /** One with teeth the player just went after: a check-up grows it. */ followed?: string; /** The one that might come in next fits the scene. */ fits?: string }
 /** The quick check's answers about happenings, applied. Only ever moves them forward. */
-export function applyHappenings(notebook: Notebook, marks: Record<string, { kind: string }>, result: DecisionResult, reply: number, random: () => number): HappeningOutcome {
+export function applyHappenings(notebook: Notebook, marks: Record<string, { kind: string }>, result: DecisionResult, reply: number, random: () => number, movedOn = false): HappeningOutcome {
   const answers = result.answers as Record<string, DecisionAnswer>;
   const mine = Object.entries(marks).filter((e): e is [string, HappeningMark] => e[1].kind === 'happening');
   const out: HappeningOutcome = { notebook, changed: false };
@@ -313,7 +318,11 @@ export function applyHappenings(notebook: Notebook, marks: Record<string, { kind
   const finish = () => { h.status = 'done'; h.endAt = reply; };
   if (h.status === 'out' && h.shownAt === undefined) {
     if (yes(answer('shown'))) h.shownAt = reply;
-    else if (reply - (h.at ?? reply) >= ROADSIDE.wait) {
+    else if (movedOn) {
+      // Its fit was judged for the old scene. Put it back without charging the narrator a miss.
+      h.status = 'ready';
+      h.back = reply + ROADSIDE.gap;
+    } else if (reply - (h.at ?? reply) >= ROADSIDE.wait) {
       // The narrator didn't take it. It goes back for another time, once; after that it is let go.
       h.missed = (h.missed ?? 0) + 1;
       if (h.missed >= 2) { h.status = 'dropped'; h.endAt = reply; } else { h.status = 'ready'; h.back = reply + Math.ceil(ROADSIDE.gap / 2); }
@@ -327,7 +336,8 @@ export function applyHappenings(notebook: Notebook, marks: Record<string, { kind
       else if (h.size === 'teeth') out.followed = h.id;
     } else {
       if (choice === 'looked') h.engaged = 'looked';
-      if (reply - h.shownAt >= ROADSIDE.window) {
+      if (movedOn && choice === 'ignored') finish();
+      else if (reply - h.shownAt >= ROADSIDE.window) {
         // Let go: something looked at comes back, something walked past now and then. Each comes back once.
         if (h.again && !h.returning && (h.engaged === 'looked' || random() < ROADSIDE.ignoredReturn)) {
           const { shownAt: _s, engaged: _e, found: _f, foundAt: _fa, ...rest } = h;

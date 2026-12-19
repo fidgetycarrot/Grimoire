@@ -1,6 +1,7 @@
 import { localNow, localDetail, type Visit } from './sandbox';
 import { describeClock, describeDuration, readDay, readTime, type StoryClock } from './clock';
-import { mysteryNote } from './mystery';
+import { relationship } from './people';
+import { mysteryNote, safeRelationships } from './mystery';
 import { happeningLines } from './roadside';
 import { spaces } from './history';
 import { dueThreads, inOpening, overdue, type Moment, type Notebook, type Pace, type Person, type Seed, type Step, type StorySize, type Thread } from './notebook';
@@ -115,6 +116,8 @@ export function seedPlan(notebook: Notebook, now: number | Moment): { plant: See
 }
 
 export interface NoteInput {
+  holdFor?: string;
+  facts?: string;
   sandbox?: boolean; visit?: Visit;
   /** An intimate scene, or the chat no longer allows new happenings. */
   noNewHappening?: boolean;
@@ -167,7 +170,7 @@ export function presetSide(notebook: Notebook, now: Moment, state: LeadState) {
 function lightNote(input: NoteInput): string {
   const { notebook } = input;
   const present = presentPeople(notebook, input.narrated ?? input.recent, input.trackerPresent);
-  const guided = !!input.guided, m: Moment = typeof input.now === 'number' ? { hours: input.now } : input.now;
+  const guided = !!input.guided || !!input.holdFor, m: Moment = typeof input.now === 'number' ? { hours: input.now } : input.now;
   // Parts in order of importance; if the note runs long, whole parts go from the end of this list, never half of one.
   const parts: string[][] = [];
   const head = ['Grimoire: private notes on the people in this story, for the narrator. Never mention, quote, or explain them. They do not plan the main story. I never supply the player’s words or decisions, or treat private thoughts as requests.'];
@@ -182,7 +185,12 @@ function lightNote(input: NoteInput): string {
     else if (input.scene) head.push('Stay with this intimate scene at its own pace. Only developments that belong inside it fit here.');
     else if (resting && !input.push) head.push('Stay with what they are enjoying or doing. Let ordinary pleasures, company and conversation breathe without introducing a new diversion.');
   }
-  if (guided) head.push(GUIDED);
+  if (input.facts) head.push(input.facts);
+  if (input.holdFor) {
+    head.push(input.holdFor);
+    if (input.intimate || input.scene) head.push('If the intimate scene continues, let it play out at its own pace without outside interruptions.');
+    if (input.skipHours) head.push(`About ${describeDuration(input.skipHours)} have passed.`);
+  } else if (guided) head.push(GUIDED);
   const wishes = (input.notes ?? []).map(n => n.trim()).filter(Boolean).slice(0, 8);
   if (wishes.length) head.push(`The player's standing wishes for this story: ${wishes.map(end).join(' ')}`.slice(0, 900));
   // The codeword: the player asked for the story to move. Without a deep look, the preset's own plans are what's ready.
@@ -202,7 +210,7 @@ function lightNote(input: NoteInput): string {
   }
   if (sandbox && !hold && !resting && !input.push && !around.length && visit?.focus !== 'following') {
     const local = localNow(notebook, m.hours, input.location, visit);
-    if (local && (!visit || (visit.here === local.id && visit.cue !== undefined && visit.cue === m.reply && visit.noticed === local.now))) head.push(localDetail(notebook, local));
+    if (local && (!visit || (visit.here === local.id && visit.cue !== undefined && visit.cue === m.reply && (visit.pending ?? visit.noticed) === local.now))) head.push(localDetail(notebook, local));
     else if ((visit?.exploring !== undefined && visit.exploring === m.reply) || notebook.rhythm === 'stalled' || input.pace === 'fast' || !visit) head.push('If they are looking for something to react to, let a local take one small initiative rooted in what they are already doing. Leave room to ignore it.');
   }
   head.push(...around);
@@ -212,6 +220,10 @@ function lightNote(input: NoteInput): string {
     // Keep a line for each voice even on a busy turn. Optional details give way first.
     parts.push(['People here and what drives them. Each has a distinct voice. Sample lines are for tone only.',
       ...cast.map(p => `- ${p.name}${p.role ? ` (${fit(p.role, 60)})` : ''}: wants ${end(fit(p.wants || 'nothing stated yet', 120))}${p.voice ? ` Voice: ${end(fit(p.voice, 160))}` : ''}`)]);
+    for (const p of cast) {
+      const ties = relationship(p);
+      if (ties) parts.push([p.name + ' remembers: ' + end(ties)]);
+    }
     if (!guided) for (const p of cast) if (p.drift && (m.reply === undefined || p.driftAt === undefined || m.reply - p.driftAt <= DRIFT_SHOW)) parts.push([`${p.name} has been slipping. Bring them back: ${end(p.drift)}`]);
     for (const p of cast) if (p.hint) parts.push([`${p.name} — ${end(fit(p.hint, 200))}`]);
   }
@@ -274,7 +286,8 @@ export function leadOf(notebook: Notebook, now: number | Moment, state: LeadStat
 /** The lead is coming in with the next reply: the moment a ready-made plan is worth writing. */
 export const leadComing = (lead: Lead | null): lead is Lead => !!lead && !lead.holding && !lead.waiting;
 export function buildNote(input: NoteInput): string {
-  if (input.light || input.sandbox) return lightNote(input);
+  if (input.notebook.mystery?.status === 'open') input = { ...input, notebook: safeRelationships(input.notebook) };
+  if (input.light || input.sandbox || input.holdFor) return lightNote(input);
   const { notebook, pace, now } = input, lines: string[] = [], vital = new Set<string>();
   const must = (text: string) => { vital.add(text); lines.push(text); };
   const present = presentPeople(notebook, input.narrated ?? input.recent, input.trackerPresent);
@@ -284,6 +297,7 @@ export function buildNote(input: NoteInput): string {
   const about = (t: { title: string; hint: string }) => t.hint || t.title;
   lines.push(`${input.clockMayLag ? 'Story time at the last check-up' : 'Story time'}: ${describeClock(input.clock)}.${input.clockMayLag ? ' Time may have moved on since; the chat decides what time it is now.' : ''}${input.skipHours ? ` About ${describeDuration(input.skipHours)} have passed since the last message: open with that gap and what changed during it.` : ''}`);
   if (input.layout) lines.push(input.layout);
+  if (input.facts) lines.push(input.facts);
   const gentle = notebook.arc.shape === 'kishotenketsu' && notebook.rhythm === 'rising';
   const guided = !!input.guided, intimate = !!input.intimate;
   // Guidance on a swipe is the player's say on this very reply. Pace, stage and plans could
@@ -405,6 +419,10 @@ export function buildNote(input: NoteInput): string {
     // A crowded scene: people have their own lives and leave, rather than everyone standing around for the whole scene.
     if (!guided && present.length > 4) lines.push('A lot of people are here. They have their own schedules and reasons: when it fits, let one or two drift off, get called away, or leave on business of their own, rather than everyone staying for the whole scene.');
     for (const person of present.slice(0, 4)) lines.push(`- ${person.name}${person.role ? ` (${person.role})` : ''}: wants ${end(person.wants || 'nothing stated yet')}${person.doing ? ` Currently: ${end(person.doing)}` : ''}${person.hint ? ` Play them as: ${end(person.hint)}` : ''}${person.voice ? ` Voice: ${end(person.voice)}` : ''}${person.depth ? ` More than their role: ${end(person.depth)}` : ''}`);
+  }
+  for (const person of present.slice(0, 4)) {
+    const ties = relationship(person);
+    if (ties) lines.push(person.name + ' remembers: ' + end(ties));
   }
   // Storylines that went against the player leave marks that keep showing.
   const scars = quiet ? [] : notebook.threads.filter(t => t.status === 'closed' && t.outcome === 'lost' && t.scar).slice(-2);

@@ -76,7 +76,11 @@ export function nearby(life: LocalLife[], location?: string): LocalLife | undefi
 export interface Visit {
   focus: 'free' | 'engaged' | 'following' | 'unsure';
   here: string;
+  /** Only an affirmative reading of the reply counts as seen. */
   noticed?: string;
+  pending?: string;
+  retryAt?: number;
+  retried?: boolean;
   cue?: number;
   /** A change from absorbed to exploring, even in a place the notebook has not met yet. */
   exploring?: number;
@@ -96,7 +100,7 @@ export function sandboxQuestions(book: Notebook, location?: string): Record<stri
   return q;
 }
 
-export function visitAfter(book: Notebook, previous: Visit | undefined, result: DecisionResult | null, location: string | undefined, hours: number, reply: number, allow: boolean): Visit {
+export function visitAfter(book: Notebook, previous: Visit | undefined, result: DecisionResult | null, location: string | undefined, hours: number, reply: number, allow: boolean, checkCue = true): Visit {
   const focus = result?.answers.focus, place = result?.answers.local_place;
   const choice = focus?.type === 'choice' && focus.confidence >= .65 ? focus.choice : '';
   const life = lifeAt(book.life ?? [], hours);
@@ -108,10 +112,28 @@ export function visitAfter(book: Notebook, previous: Visit | undefined, result: 
     if (allow && result && visit.focus === 'free' && (previous?.focus !== 'free' || previous.here)) visit.exploring = reply;
     return visit;
   }
-  if (previous?.here === here) visit.noticed = previous.noticed;
-  if (allow && visit.focus === 'free' && visit.noticed !== local.now) {
-    visit.noticed = local.now;
-    visit.cue = reply;
+  if (previous?.here === here) {
+    if (previous.noticed === local.now) visit.noticed = local.now;
+    if (previous.pending === local.now) {
+      visit.pending = previous.pending;
+      if (previous.retried) visit.retried = true;
+      if (previous.retryAt !== undefined) visit.retryAt = previous.retryAt;
+      const shown = result?.answers.local_shown;
+      if (checkCue && previous.cue !== undefined && shown?.type === 'noul') {
+        if (shown.noul >= .7) {
+          visit.noticed = local.now;
+          delete visit.pending;
+        } else if (shown.noul <= .3 && !previous.retried) visit.retryAt = reply + 3;
+      }
+    }
+  }
+  if (allow && visit.focus === 'free' && !visit.noticed) {
+    if (!visit.pending) { visit.pending = local.now; visit.cue = reply; }
+    else if (visit.retryAt !== undefined && reply >= visit.retryAt) {
+      visit.cue = reply;
+      visit.retried = true;
+      delete visit.retryAt;
+    }
   }
   return visit;
 }

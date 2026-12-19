@@ -236,7 +236,7 @@ export interface QuickOutcome { /** One with teeth the player just went after: a
  * Apply answers onto the notebook as it is now (it may have changed while the
  * question was out). Only waiting steps and possible beats can be marked.
  */
-export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionResult, now: number | Moment, /** What the player wrote, kept as their guess when they name an answer. */ playerMessage = '', random: () => number = Math.random): QuickOutcome {
+export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionResult, now: number | Moment, /** What the player wrote, kept as their guess when they name an answer. */ playerMessage = '', random: () => number = Math.random, movedOn = false): QuickOutcome {
   const hours = typeof now === 'number' ? now : now.hours, reply = typeof now === 'number' ? undefined : now.reply;
   const answers = result.answers as Record<string, DecisionAnswer>;
   let notebook = structuredClone(current);
@@ -274,7 +274,7 @@ export function applyQuick(current: Notebook, plan: QuickPlan, result: DecisionR
     if (mysteryEnded) notebook = settleMystery(notebook);
   }
   // Happenings: shown, taken up, followed further, or let go.
-  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random);
+  const happened = applyHappenings(notebook, plan.marks, result, reply ?? 0, random, movedOn);
   notebook = happened.notebook;
   const rhythm = answers.rhythm;
   let changed = marked > 0 || happened.changed;
